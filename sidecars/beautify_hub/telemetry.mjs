@@ -1,8 +1,52 @@
-import { existsSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { loopbackFetch } from './loopback_fetch.mjs';
+
+function isPidAlive(pid) {
+  const n = Number(pid);
+  if (!Number.isInteger(n) || n <= 0) return false;
+  try {
+    process.kill(n, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function discoverLiveHubEndpoints(productRoots = []) {
+  const candidates = [];
+  for (const root of productRoots) {
+    const daemonDir = join(root, 'daemon');
+    let files;
+    try { files = readdirSync(daemonDir); } catch { continue; }
+    for (const name of files) {
+      if (!/^hub_\d+\.json$/i.test(name)) continue;
+      const fullPath = join(daemonDir, name);
+      try {
+        const st = statSync(fullPath);
+        const hub = JSON.parse(readFileSync(fullPath, 'utf8'));
+        const httpPort = Number(hub?.httpPort);
+        const httpsPort = Number(hub?.httpsPort);
+        const csrfToken = String(hub?.csrfToken || '').trim();
+        if (!Number.isInteger(httpPort) || httpPort < 1 || httpPort > 65535) continue;
+        if (!Number.isInteger(httpsPort) || httpsPort < 1 || httpsPort > 65535) continue;
+        if (!csrfToken) continue;
+        if (hub?.pid && !isPidAlive(hub.pid)) continue;
+        candidates.push({
+          pid: Number(hub.pid) || 0,
+          httpPort,
+          httpsPort,
+          csrfToken,
+          mtimeMs: st.mtimeMs,
+        });
+      } catch {}
+    }
+  }
+  candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  return candidates;
+}
 
 function readVarint(buf, offset) {
   let val = 0n;
@@ -955,7 +999,7 @@ export function createTelemetryEngine({ conversationDirs = getConversationDirs()
     };
   };
 
-  const getUsageDashboard = () => {
+  const createDashboardAccumulator = () => {
     const now = Date.now();
     const todayKey = dateKeyLocal(now);
     const day7Cutoff = now - 7 * 86400_000;
@@ -973,14 +1017,13 @@ export function createTelemetryEngine({ conversationDirs = getConversationDirs()
     const allRequestLogs = [];
     const metaMap = readConversationMeta();
 
-    // Build 140-day (20-week) calendar map ending today
     for (let i = 139; i >= 0; i--) {
       const ts = now - i * 86400_000;
       const d = new Date(ts);
       const dk = dateKeyLocal(ts);
       byDay84.set(dk, {
         date: dk,
-        dow: (d.getDay() + 6) % 7, // 0=Mon .. 6=Sun
+        dow: (d.getDay() + 6) % 7,
         tokens: 0, cached: 0, uncached: 0, output: 0,
         requests: 0, costUsd: 0, savedUsd: 0,
         _sessions: new Set(),
@@ -1003,7 +1046,6 @@ export function createTelemetryEngine({ conversationDirs = getConversationDirs()
       bucket.outputUsd += cost.outputUsd;
       bucket._sessions.add(convId);
 
-      // Timing breakdown: ttft -> waitSec; streaming -> split between thinkSec & replySec by token share
       if (typeof req.ttft === 'number' && req.ttft > 0) {
         bucket.waitSec += req.ttft;
         bucket._ttftSum += req.ttft;
@@ -1061,184 +1103,234 @@ export function createTelemetryEngine({ conversationDirs = getConversationDirs()
     };
 
     let scannedConversations = 0;
+    const consumeFile = (dir, appName, file) => {
+      const snap = inspectDbFile(join(dir, file));
+      if (!snap) return;
+      scannedConversations++;
+      const meta = metaMap.get(snap.conversationId);
+      const title = meta?.title || snap.conversationId.slice(0, 8);
+      const workspace = meta?.workspace || '全局对话';
+
+      let convTokens = 0;
+      let convCost = 0;
+      let convSaved = 0;
+      let convReqs = 0;
+      let convActiveSec = 0;
+
+      for (const req of snap.requests) {
+        const total = req.uncachedIn + req.cachedIn + req.totalOut;
+        if (total <= 0) continue;
+        const cost = estimateRequestCostUsd(req);
+        convTokens += total;
+        convCost += cost.totalUsd;
+        convSaved += cost.savedUsd;
+        convReqs += 1;
+        convActiveSec += (req.ttft || 0) + (req.streaming || 0);
+
+        addRequestToBucket(rawTotals.all, req, cost, snap.conversationId);
+        const dk = dateKeyLocal(req.atMs);
+        if (dk === todayKey) addRequestToBucket(rawTotals.today, req, cost, snap.conversationId);
+        if (req.atMs >= day7Cutoff) addRequestToBucket(rawTotals.week, req, cost, snap.conversationId);
+        if (req.atMs >= day30Cutoff) addRequestToBucket(rawTotals.month, req, cost, snap.conversationId);
+
+        allRequestLogs.push({
+          idx: req.idx,
+          atMs: req.atMs,
+          dateKey: dk,
+          app: appName,
+          provider: detectModelProvider(req.modelDisplayName, req.rawModelId),
+          model: req.modelDisplayName || normalizeModelFamily(req.rawModelId) || 'Unknown',
+          modelFamily: normalizeModelFamily(req.modelDisplayName || req.rawModelId),
+          modelId: req.rawModelId || '',
+          convId: snap.conversationId,
+          convTitle: title.slice(0, 48),
+          workspace,
+          costUsd: roundUsd(cost.totalUsd),
+          savedUsd: roundUsd(cost.savedUsd),
+          uncachedIn: req.uncachedIn || 0,
+          cachedIn: req.cachedIn || 0,
+          totalOut: req.totalOut || 0,
+          thinkTokens: req.thinkTokens || 0,
+          replyTokens: req.replyTokens || 0,
+          ttft: typeof req.ttft === 'number' ? Math.round(req.ttft * 10) / 10 : null,
+          streaming: typeof req.streaming === 'number' ? Math.round(req.streaming * 10) / 10 : null,
+          speed: typeof req.speed === 'number' ? req.speed : null,
+        });
+
+        if (byDay84.has(dk)) {
+          const d = byDay84.get(dk);
+          d.tokens += total;
+          d.cached += req.cachedIn;
+          d.uncached += req.uncachedIn;
+          d.output += req.totalOut;
+          d.requests += 1;
+          d.costUsd += cost.totalUsd;
+          d.savedUsd += cost.savedUsd;
+          d._sessions.add(snap.conversationId);
+        }
+      }
+
+      for (const ev of snap.toolEvents || []) {
+        convActiveSec += ev.durationSec || 0;
+        addToolToBucket(rawTotals.all, ev);
+        const dk = dateKeyLocal(ev.atMs);
+        if (dk === todayKey) addToolToBucket(rawTotals.today, ev);
+        if (ev.atMs >= day7Cutoff) addToolToBucket(rawTotals.week, ev);
+        if (ev.atMs >= day30Cutoff) addToolToBucket(rawTotals.month, ev);
+      }
+
+      if (snap.userTurns > 0) {
+        rawTotals.all.turns += snap.userTurns;
+        if (dateKeyLocal(snap.lastUpdatedMs) === todayKey) rawTotals.today.turns += snap.userTurns;
+        if (snap.lastUpdatedMs >= day7Cutoff) rawTotals.week.turns += snap.userTurns;
+        if (snap.lastUpdatedMs >= day30Cutoff) rawTotals.month.turns += snap.userTurns;
+      }
+
+      if (convTokens > 0 || (snap.toolEvents?.length || 0) > 0) {
+        const ws = byWorkspace.get(workspace) || { name: workspace, sessions: 0, tokens: 0, costUsd: 0, toolCalls: 0 };
+        ws.sessions += 1;
+        ws.tokens += convTokens;
+        ws.costUsd += convCost;
+        ws.toolCalls += snap.toolEvents?.length || 0;
+        byWorkspace.set(workspace, ws);
+
+        allConversations.push({
+          id: snap.conversationId,
+          title,
+          workspace,
+          model: normalizeModelFamily(snap.modelName),
+          tokens: convTokens,
+          costUsd: roundUsd(convCost),
+          savedUsd: roundUsd(convSaved),
+          requests: convReqs,
+          turns: snap.userTurns || 0,
+          steps: snap.totalSteps || meta?.stepCount || 0,
+          toolCalls: snap.toolEvents?.length || 0,
+          activeSec: roundSec(convActiveSec),
+          usedContext: snap.usedContext || 0,
+          maxContext: snap.maxContext || 200_000,
+          contextPct: snap.contextPct || 0,
+          lastUpdatedMs: snap.lastUpdatedMs,
+        });
+      }
+    };
+
+    const buildResult = () => {
+      const totals = {
+        today: finalizeBucket(rawTotals.today),
+        week: finalizeBucket(rawTotals.week),
+        month: finalizeBucket(rawTotals.month),
+        all: finalizeBucket(rawTotals.all),
+      };
+      const heatmap = [...byDay84.values()].map(({ _sessions, ...d }) => ({
+        ...d,
+        sessions: _sessions.size,
+        costUsd: roundUsd(d.costUsd),
+        savedUsd: roundUsd(d.savedUsd),
+      }));
+      const daily14 = heatmap.slice(-14);
+      const sortedConvs = allConversations.sort((a, b) => b.costUsd - a.costUsd);
+      const recentRequests = allRequestLogs
+        .sort((a, b) => (b.atMs - a.atMs) || (b.idx - a.idx))
+        .slice(0, 300);
+
+      return {
+        scannedConversations,
+        updatedAt: now,
+        totals,
+        achievement: computeAchievement(totals.all.tokens, totals.all.output),
+        daily14,
+        heatmap,
+        byModel: totals.all.byModel,
+        byWorkspace: [...byWorkspace.values()]
+          .map(w => ({ ...w, costUsd: roundUsd(w.costUsd) }))
+          .sort((a, b) => b.costUsd - a.costUsd)
+          .slice(0, 12),
+        conversations: sortedConvs,
+        topConversations: sortedConvs.slice(0, 6),
+        recentRequests,
+      };
+    };
+
+    return { consumeFile, buildResult };
+  };
+
+  const getUsageDashboard = () => {
+    const acc = createDashboardAccumulator();
+    for (const dir of conversationDirs) {
+      const appName = detectAppNameFromDir(dir);
+      let entries;
+      try { entries = readdirSync(dir); } catch { continue; }
+      for (const file of entries) {
+        if (file.endsWith('.db')) acc.consumeFile(dir, appName, file);
+      }
+    }
+    return acc.buildResult();
+  };
+
+  const getUsageDashboardAsync = async () => {
+    const acc = createDashboardAccumulator();
     for (const dir of conversationDirs) {
       const appName = detectAppNameFromDir(dir);
       let entries;
       try { entries = readdirSync(dir); } catch { continue; }
       for (const file of entries) {
         if (!file.endsWith('.db')) continue;
-        const snap = inspectDbFile(join(dir, file));
-        if (!snap) continue;
-        scannedConversations++;
-        const meta = metaMap.get(snap.conversationId);
-        const title = meta?.title || snap.conversationId.slice(0, 8);
-        const workspace = meta?.workspace || '全局对话';
+        acc.consumeFile(dir, appName, file);
+        await new Promise(r => setImmediate(r));
+      }
+    }
+    return acc.buildResult();
+  };
 
-        let convTokens = 0;
-        let convCost = 0;
-        let convSaved = 0;
-        let convReqs = 0;
-        let convActiveSec = 0;
+  let cachedHub = null;
 
-        for (const req of snap.requests) {
-          const total = req.uncachedIn + req.cachedIn + req.totalOut;
-          if (total <= 0) continue;
-          const cost = estimateRequestCostUsd(req);
-          convTokens += total;
-          convCost += cost.totalUsd;
-          convSaved += cost.savedUsd;
-          convReqs += 1;
-          convActiveSec += (req.ttft || 0) + (req.streaming || 0);
+  const fetchQuota = async ({ preferredHttpsPort = 0, productRoots = [] } = {}) => {
+    const now = Date.now();
+    if (now - quotaCache.fetchedAt < 12_000 && quotaCache.groups.length) return quotaCache.groups;
 
-          addRequestToBucket(rawTotals.all, req, cost, snap.conversationId);
-          const dk = dateKeyLocal(req.atMs);
-          if (dk === todayKey) addRequestToBucket(rawTotals.today, req, cost, snap.conversationId);
-          if (req.atMs >= day7Cutoff) addRequestToBucket(rawTotals.week, req, cost, snap.conversationId);
-          if (req.atMs >= day30Cutoff) addRequestToBucket(rawTotals.month, req, cost, snap.conversationId);
-
-          allRequestLogs.push({
-            idx: req.idx,
-            atMs: req.atMs,
-            dateKey: dk,
-            app: appName,
-            provider: detectModelProvider(req.modelDisplayName, req.rawModelId),
-            model: req.modelDisplayName || normalizeModelFamily(req.rawModelId) || 'Unknown',
-            modelFamily: normalizeModelFamily(req.modelDisplayName || req.rawModelId),
-            modelId: req.rawModelId || '',
-            convId: snap.conversationId,
-            convTitle: title.slice(0, 48),
-            workspace,
-            costUsd: roundUsd(cost.totalUsd),
-            savedUsd: roundUsd(cost.savedUsd),
-            uncachedIn: req.uncachedIn || 0,
-            cachedIn: req.cachedIn || 0,
-            totalOut: req.totalOut || 0,
-            thinkTokens: req.thinkTokens || 0,
-            replyTokens: req.replyTokens || 0,
-            ttft: typeof req.ttft === 'number' ? Math.round(req.ttft * 10) / 10 : null,
-            streaming: typeof req.streaming === 'number' ? Math.round(req.streaming * 10) / 10 : null,
-            speed: typeof req.speed === 'number' ? req.speed : null,
-          });
-
-          if (byDay84.has(dk)) {
-            const d = byDay84.get(dk);
-            d.tokens += total;
-            d.cached += req.cachedIn;
-            d.uncached += req.uncachedIn;
-            d.output += req.totalOut;
-            d.requests += 1;
-            d.costUsd += cost.totalUsd;
-            d.savedUsd += cost.savedUsd;
-            d._sessions.add(snap.conversationId);
-          }
-        }
-
-        for (const ev of snap.toolEvents || []) {
-          convActiveSec += ev.durationSec || 0;
-          addToolToBucket(rawTotals.all, ev);
-          const dk = dateKeyLocal(ev.atMs);
-          if (dk === todayKey) addToolToBucket(rawTotals.today, ev);
-          if (ev.atMs >= day7Cutoff) addToolToBucket(rawTotals.week, ev);
-          if (ev.atMs >= day30Cutoff) addToolToBucket(rawTotals.month, ev);
-        }
-
-        // Attribute turns to active buckets
-        if (snap.userTurns > 0) {
-          rawTotals.all.turns += snap.userTurns;
-          if (dateKeyLocal(snap.lastUpdatedMs) === todayKey) rawTotals.today.turns += snap.userTurns;
-          if (snap.lastUpdatedMs >= day7Cutoff) rawTotals.week.turns += snap.userTurns;
-          if (snap.lastUpdatedMs >= day30Cutoff) rawTotals.month.turns += snap.userTurns;
-        }
-
-        if (convTokens > 0 || (snap.toolEvents?.length || 0) > 0) {
-          const ws = byWorkspace.get(workspace) || { name: workspace, sessions: 0, tokens: 0, costUsd: 0, toolCalls: 0 };
-          ws.sessions += 1;
-          ws.tokens += convTokens;
-          ws.costUsd += convCost;
-          ws.toolCalls += snap.toolEvents?.length || 0;
-          byWorkspace.set(workspace, ws);
-
-          allConversations.push({
-            id: snap.conversationId,
-            title,
-            workspace,
-            model: normalizeModelFamily(snap.modelName),
-            tokens: convTokens,
-            costUsd: roundUsd(convCost),
-            savedUsd: roundUsd(convSaved),
-            requests: convReqs,
-            turns: snap.userTurns || 0,
-            steps: snap.totalSteps || meta?.stepCount || 0,
-            toolCalls: snap.toolEvents?.length || 0,
-            activeSec: roundSec(convActiveSec),
-            usedContext: snap.usedContext || 0,
-            maxContext: snap.maxContext || 200_000,
-            contextPct: snap.contextPct || 0,
-            lastUpdatedMs: snap.lastUpdatedMs,
-          });
-        }
+    const endpoints = [];
+    const envAddr = process.env.ANTIGRAVITY_LS_ADDRESS;
+    const envCsrf = process.env.ANTIGRAVITY_CSRF_TOKEN;
+    if (envAddr && envCsrf) {
+      endpoints.push({ addr: envAddr, csrf: envCsrf, httpsPort: 0 });
+    }
+    if (cachedHub && (!preferredHttpsPort || cachedHub.httpsPort === preferredHttpsPort)) {
+      endpoints.push({ addr: `127.0.0.1:${cachedHub.httpPort}`, csrf: cachedHub.csrfToken, httpsPort: cachedHub.httpsPort, rawHub: cachedHub });
+    }
+    const roots = productRoots.length
+      ? productRoots
+      : [...new Set(conversationDirs.map(d => dirname(d)))];
+    const hubs = discoverLiveHubEndpoints(roots);
+    if (preferredHttpsPort) {
+      hubs.sort((a, b) => (b.httpsPort === preferredHttpsPort ? 1 : 0) - (a.httpsPort === preferredHttpsPort ? 1 : 0) || b.mtimeMs - a.mtimeMs);
+    }
+    for (const h of hubs) {
+      const addr = `127.0.0.1:${h.httpPort}`;
+      if (!endpoints.some(e => e.addr === addr && e.csrf === h.csrfToken)) {
+        endpoints.push({ addr, csrf: h.csrfToken, httpsPort: h.httpsPort, rawHub: h });
       }
     }
 
-    const totals = {
-      today: finalizeBucket(rawTotals.today),
-      week: finalizeBucket(rawTotals.week),
-      month: finalizeBucket(rawTotals.month),
-      all: finalizeBucket(rawTotals.all),
-    };
-
-    const heatmap = [...byDay84.values()].map(({ _sessions, ...d }) => ({
-      ...d,
-      sessions: _sessions.size,
-      costUsd: roundUsd(d.costUsd),
-      savedUsd: roundUsd(d.savedUsd),
-    }));
-    const daily14 = heatmap.slice(-14);
-    const sortedConvs = allConversations.sort((a, b) => b.costUsd - a.costUsd);
-    const recentRequests = allRequestLogs
-      .sort((a, b) => (b.atMs - a.atMs) || (b.idx - a.idx))
-      .slice(0, 300);
-
-    return {
-      scannedConversations,
-      updatedAt: now,
-      totals,
-      achievement: computeAchievement(totals.all.tokens, totals.all.output),
-      daily14,
-      heatmap,
-      byModel: totals.all.byModel,
-      byWorkspace: [...byWorkspace.values()]
-        .map(w => ({ ...w, costUsd: roundUsd(w.costUsd) }))
-        .sort((a, b) => b.costUsd - a.costUsd)
-        .slice(0, 12),
-      conversations: sortedConvs,
-      topConversations: sortedConvs.slice(0, 6),
-      recentRequests,
-    };
-  };
-
-  const fetchQuota = async () => {
-    const now = Date.now();
-    if (now - quotaCache.fetchedAt < 30_000 && quotaCache.groups.length) return quotaCache.groups;
-    const addr = process.env.ANTIGRAVITY_LS_ADDRESS;
-    const csrf = process.env.ANTIGRAVITY_CSRF_TOKEN;
-    if (!addr || !csrf) return quotaCache.groups;
-    try {
-      const res = await loopbackFetch(`http://${addr}/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-codeium-csrf-token': csrf },
-        body: '{}',
-        signal: AbortSignal.timeout(3000),
-      });
-      if (!res.ok) return quotaCache.groups;
-      const data = await res.json();
-      const groups = parseQuotaGroups(data);
-      quotaCache = { groups, fetchedAt: now };
-      return groups;
-    } catch {
-      return quotaCache.groups;
+    for (const ep of endpoints) {
+      try {
+        const res = await loopbackFetch(`http://${ep.addr}/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-codeium-csrf-token': ep.csrf },
+          body: '{}',
+          signal: AbortSignal.timeout(3000),
+        });
+        if (!res.ok) continue;
+        const data = await res.json();
+        const groups = parseQuotaGroups(data);
+        if (ep.rawHub) cachedHub = ep.rawHub;
+        quotaCache = { groups, fetchedAt: now };
+        return groups;
+      } catch {}
     }
+    cachedHub = null;
+    return quotaCache.groups;
   };
 
-  return { getConversationMetrics, getUsageDashboard, fetchQuota };
+  return { getConversationMetrics, getUsageDashboard, getUsageDashboardAsync, fetchQuota };
 }

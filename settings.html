@@ -1,0 +1,693 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>AGY Beautify 设置</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      overflow: hidden;
+      background: transparent;
+      color: var(--text-primary, #1f2328);
+      font-family: var(--font-sans, "Microsoft YaHei UI", "Segoe UI", sans-serif);
+      font-size: 13px;
+      line-height: 1.5;
+    }
+    .wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      padding: 2px;
+    }
+    .card {
+      background: var(--bg-surface, rgba(255, 255, 255, 0.72));
+      border: 1px solid var(--border-hairline, rgba(128, 128, 128, 0.22));
+      border-radius: 12px;
+      padding: 14px 16px;
+    }
+    .card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 10px;
+    }
+    .title {
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--text-primary, #1f2328);
+    }
+    .sub {
+      font-size: 12px;
+      color: var(--text-muted, #656d76);
+      margin-top: 2px;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      background: var(--bg-subtle, rgba(128, 128, 128, 0.12));
+      color: var(--text-muted, #656d76);
+      border: 1px solid var(--border-hairline, rgba(128, 128, 128, 0.2));
+      white-space: nowrap;
+    }
+    .pill.ok {
+      background: rgba(46, 160, 67, 0.14);
+      color: var(--ok, #1a7f37);
+      border-color: transparent;
+    }
+    .preset-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+    .preset-btn {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 2px;
+      padding: 9px 11px;
+      border-radius: 10px;
+      border: 1px solid var(--border-hairline, rgba(128, 128, 128, 0.22));
+      background: var(--bg-surface-soft, rgba(128, 128, 128, 0.06));
+      color: var(--text-primary, #1f2328);
+      cursor: pointer;
+      text-align: left;
+      font-family: inherit;
+      transition: border-color 0.15s ease, background 0.15s ease;
+    }
+    .preset-btn:hover {
+      border-color: var(--border-strong, rgba(128, 128, 128, 0.4));
+    }
+    .preset-btn.active {
+      border-color: var(--accent, #2563eb);
+      background: var(--accent-soft, rgba(37, 99, 235, 0.12));
+    }
+    .preset-name {
+      font-size: 12.5px;
+      font-weight: 600;
+    }
+    .preset-desc {
+      font-size: 11px;
+      color: var(--text-muted, #656d76);
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 10px 14px;
+    }
+    .field {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    label.lbl {
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--text-muted, #656d76);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    select {
+      width: 100%;
+      padding: 7px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border-strong, rgba(128, 128, 128, 0.35));
+      background: var(--bg-surface-soft, rgba(128, 128, 128, 0.08));
+      color: var(--text-primary, #1f2328);
+      font-family: inherit;
+      font-size: 12.5px;
+      outline: none;
+    }
+    select:focus {
+      border-color: var(--accent, #2563eb);
+    }
+    input[type="range"] {
+      width: 100%;
+      accent-color: var(--accent, #2563eb);
+      cursor: pointer;
+    }
+    .toggles {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .toggle-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 9px 12px;
+      border-radius: 10px;
+      background: var(--bg-surface-soft, rgba(128, 128, 128, 0.06));
+      border: 1px solid var(--border-hairline, rgba(128, 128, 128, 0.16));
+    }
+    .toggle-name {
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--text-primary, #1f2328);
+    }
+    .toggle-desc {
+      font-size: 11.5px;
+      color: var(--text-muted, #656d76);
+      margin-top: 1px;
+    }
+    .switch {
+      position: relative;
+      display: inline-block;
+      width: 38px;
+      height: 22px;
+      flex-shrink: 0;
+    }
+    .switch input {
+      opacity: 0;
+      width: 0;
+      height: 0;
+    }
+    .slider {
+      position: absolute;
+      inset: 0;
+      cursor: pointer;
+      border-radius: 999px;
+      background: var(--border-strong, rgba(128, 128, 128, 0.38));
+      transition: background 0.16s ease;
+    }
+    .slider::before {
+      content: "";
+      position: absolute;
+      width: 16px;
+      height: 16px;
+      left: 3px;
+      top: 3px;
+      border-radius: 50%;
+      background: #ffffff;
+      transition: transform 0.16s ease;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
+    }
+    .switch input:checked + .slider {
+      background: var(--accent, #2563eb);
+    }
+    .switch input:checked + .slider::before {
+      transform: translateX(16px);
+    }
+    .actions {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+    .btn-group {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    button.btn {
+      padding: 7px 13px;
+      border-radius: 8px;
+      border: 1px solid var(--border-strong, rgba(128, 128, 128, 0.3));
+      background: var(--bg-surface-soft, rgba(128, 128, 128, 0.08));
+      color: var(--text-primary, #1f2328);
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    button.btn:hover {
+      background: var(--bg-subtle, rgba(128, 128, 128, 0.16));
+    }
+    button.btn.primary {
+      border-color: transparent;
+      background: var(--primary-bg, #2563eb);
+      color: var(--primary-text, #ffffff);
+    }
+    button.btn.link {
+      border-color: transparent;
+      background: transparent;
+      color: var(--accent, #2563eb);
+      padding-left: 4px;
+      padding-right: 4px;
+    }
+    .note {
+      font-size: 11.5px;
+      color: var(--text-faint, #8c959f);
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <div class="card-head">
+        <div>
+          <div class="title">外观主题与液态玻璃</div>
+          <div class="sub">支持深浅色一键切换、窗口标题栏透明同步与壁纸材质微调，也可直接在 Antigravity 底栏「✦」胶囊里实时调参。</div>
+        </div>
+        <span id="statusPill" class="pill">未运行</span>
+      </div>
+
+      <div id="presetGrid" class="preset-grid"></div>
+
+      <div class="grid">
+        <div class="field">
+          <label class="lbl" for="themeMode">深浅色模式</label>
+          <select id="themeMode">
+            <option value="dark">深色暗夜</option>
+            <option value="light">浅色柔光</option>
+            <option value="auto">跟随 Antigravity</option>
+          </select>
+        </div>
+        <div class="field">
+          <label class="lbl" for="glassStyle">表面玻璃材质</label>
+          <select id="glassStyle">
+            <option value="liquid">液态玻璃</option>
+            <option value="frosted">轻柔磨砂</option>
+            <option value="solid">纯净实体</option>
+          </select>
+        </div>
+        <div class="field">
+          <label class="lbl" for="wallpaperId">内置壁纸</label>
+          <select id="wallpaperId">
+            <option value="deep-ocean-glass">深海流光 · 深色</option>
+            <option value="gemini-aurora">Gemini 星云 · 深色</option>
+            <option value="midnight-grid">午夜极客 · 深色</option>
+            <option value="liquid-prism-light">液态棱镜 · 浅色</option>
+            <option value="sakura-mist-light">晨曦云霞 · 浅色</option>
+            <option value="none">纯净无壁纸</option>
+          </select>
+        </div>
+        <div class="field">
+          <label class="lbl" for="compactCapsule">底栏胶囊显示密度</label>
+          <select id="compactCapsule">
+            <option value="auto">智能避让</option>
+            <option value="compact">极简图标</option>
+            <option value="full">完整数据</option>
+          </select>
+        </div>
+        <div class="field">
+          <label class="lbl" for="glassStrength"><span>液态玻璃强度</span><span id="glassStrengthVal">78%</span></label>
+          <input id="glassStrength" type="range" min="20" max="100" step="2" value="78" />
+        </div>
+        <div class="field">
+          <label class="lbl" for="wallpaperScrim"><span>壁纸遮罩浓度</span><span id="wallpaperScrimVal">36%</span></label>
+          <input id="wallpaperScrim" type="range" min="0" max="90" step="2" value="36" />
+        </div>
+      </div>
+
+      <div class="toggles" style="margin-top: 12px;">
+        <div class="toggle-row">
+          <div>
+            <div class="toggle-name">阅读护眼玻璃底板</div>
+            <div class="toggle-desc">为对话文字垫一层柔透玻璃，搭配壁纸时文字依然清晰护眼</div>
+          </div>
+          <label class="switch"><input id="readingSurface" type="checkbox" /><span class="slider"></span></label>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <div>
+          <div class="title">效率与监控功能</div>
+          <div class="sub">自动压缩上下文、配额重置倒计时与全屏 Token/美元统计面板。</div>
+        </div>
+      </div>
+
+      <div class="toggles">
+        <div class="toggle-row">
+          <div>
+            <div class="toggle-name">启用上下文压缩与自动阈值 (/compact)</div>
+            <div class="toggle-desc">开启左下角与浮窗的手动/自动上下文压缩功能</div>
+          </div>
+          <label class="switch"><input id="contextCompactEnabled" type="checkbox" /><span class="slider"></span></label>
+        </div>
+        <div class="toggle-row">
+          <div>
+            <div class="toggle-name">对话结束自动压缩上下文 (/compact)</div>
+            <div class="toggle-desc">上下文占比超过设定阈值且本轮回答完成后，自动触发压缩（已兼容后台子智能体防重复）</div>
+          </div>
+          <label class="switch"><input id="autoCompactEnabled" type="checkbox" /><span class="slider"></span></label>
+        </div>
+      </div>
+
+      <div class="field" style="margin: 10px 2px 10px;">
+        <label class="lbl" for="autoCompactThreshold"><span>自动压缩触发阈值</span><span id="autoCompactThresholdVal">80%</span></label>
+        <input id="autoCompactThreshold" type="range" min="40" max="95" step="1" value="80" />
+      </div>
+
+      <div class="toggles">
+        <div class="toggle-row">
+          <div>
+            <div class="toggle-name">运行中实时思维链与心跳提示</div>
+            <div class="toggle-desc">任务执行期间实时显示思考摘要、当前调用工具与连接脉冲</div>
+          </div>
+          <label class="switch"><input id="showLiveThoughtChain" type="checkbox" /><span class="slider"></span></label>
+        </div>
+        <div class="toggle-row">
+          <div>
+            <div class="toggle-name">左下角状态卡（上下文占比 + 压缩 + 倒计时）</div>
+            <div class="toggle-desc">固定在左侧栏底部，支持直接拖动调节压缩阈值</div>
+          </div>
+          <label class="switch"><input id="showSidebarDock" type="checkbox" /><span class="slider"></span></label>
+        </div>
+        <div class="toggle-row">
+          <div>
+            <div class="toggle-name">左侧全屏「Token 与美元监控台」入口</div>
+            <div class="toggle-desc">展示总 Token、美元花费、调用明细（含速度与首字延迟）、缓存节省、20 周热力图与工具排行</div>
+          </div>
+          <label class="switch"><input id="showSidebarMonitor" type="checkbox" /><span class="slider"></span></label>
+        </div>
+        <div class="toggle-row">
+          <div>
+            <div class="toggle-name">底栏快捷美化与配额胶囊 (✦)</div>
+            <div class="toggle-desc">点击可随时切换主题、壁纸并查看 5 小时/周配额重置时间</div>
+          </div>
+          <label class="switch"><input id="showContextCapsule" type="checkbox" /><span class="slider"></span></label>
+        </div>
+        <div class="toggle-row">
+          <div>
+            <div class="toggle-name">对话内文件右键定位菜单</div>
+            <div class="toggle-desc">右键文件可打开所在文件夹、默认程序打开、复制路径或打开终端</div>
+          </div>
+          <label class="switch"><input id="revealEnabled" type="checkbox" /><span class="slider"></span></label>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <div>
+          <div class="title">与现有插件共存开关</div>
+          <div class="sub">如果你已经在商店装了功能类似的独立插件（如动态汉化、Office 预览、黑曜棱镜），可以在这里关闭对应模块避免冲突。</div>
+        </div>
+      </div>
+      <div class="toggles">
+        <div class="toggle-row">
+          <div>
+            <div class="toggle-name">液态玻璃、主题与壁纸美化（总开关）</div>
+            <div class="toggle-desc">如已启用其他主题/壁纸美化插件（如 Obsidian Prism 主题），可关闭此项零注入避让</div>
+          </div>
+          <label class="switch"><input id="appearanceEnabled" type="checkbox" /><span class="slider"></span></label>
+        </div>
+        <div class="toggle-row">
+          <div>
+            <div class="toggle-name">Gemini 星尘模型与思考滑条</div>
+            <div class="toggle-desc">如已启用 Obsidian Prism 系列模型滑块，可关闭此项</div>
+          </div>
+          <label class="switch"><input id="geminiModelPicker" type="checkbox" /><span class="slider"></span></label>
+        </div>
+        <div class="toggle-row">
+          <div>
+            <div class="toggle-name">全界面自动中文汉化</div>
+            <div class="toggle-desc">如已安装 Antigravity Hans（动态汉化），建议关闭此项避免重复翻译</div>
+          </div>
+          <label class="switch"><input id="autoChinese" type="checkbox" /><span class="slider"></span></label>
+        </div>
+        <div class="toggle-row">
+          <div>
+            <div class="toggle-name">侧边栏 Office 文档实时预览 (.docx / .xlsx / .pptx / .csv)</div>
+            <div class="toggle-desc">如已安装 Antigravity Office Viewer，可关闭此项</div>
+          </div>
+          <label class="switch"><input id="officePreviewEnabled" type="checkbox" /><span class="slider"></span></label>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="actions">
+        <div class="btn-group">
+          <button id="saveBtn" type="button" class="btn primary">保存并应用设置</button>
+          <button id="safeModeBtn" type="button" class="btn">安全模式（全关）</button>
+          <button id="resetBtn" type="button" class="btn">恢复默认设置</button>
+        </div>
+        <div class="btn-group">
+          <span class="note">作者: hongyanmo (MIT License)</span>
+          <button id="repoBtn" type="button" class="btn link">GitHub 仓库</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      const DEFAULTS = {
+        onboardingCompleted: false,
+        onboardingVersion: 0,
+        lastSeenOfficialVersion: '',
+        appearanceEnabled: true,
+        geminiModelPicker: true,
+        autoChinese: true,
+        showContextCapsule: true,
+        showQuotaInFooter: true,
+        compactCapsule: 'auto',
+        showSidebarMonitor: true,
+        showSidebarDock: true,
+        sidebarDockCollapsed: false,
+        contextCompactEnabled: true,
+        autoCompactEnabled: false,
+        autoCompactThreshold: 80,
+        showLiveThoughtChain: true,
+        revealEnabled: true,
+        revealDetectCodePaths: true,
+        revealUseNativeMenu: true,
+        revealShowOpenFile: true,
+        revealShowCopyActions: true,
+        revealShowTerminal: true,
+        themeMode: 'dark',
+        glassStyle: 'liquid',
+        glassStrength: 0.78,
+        readingSurface: true,
+        activePreset: 'liquid-dark',
+        wallpaperId: 'deep-ocean-glass',
+        wallpaperOpacity: 0.95,
+        wallpaperBlur: 0,
+        wallpaperScrim: 0.36,
+        wallpaperGlass: true,
+        wallpaperFit: 'cover',
+        wallpaperPosition: 'center',
+        wallpaperBrightness: 0.96,
+        wallpaperSaturation: 1.12,
+        officePreviewEnabled: true,
+        recentReveals: []
+      };
+
+      const PRESETS = [
+        {
+          id: 'liquid-dark',
+          name: '🌌 深海液态 · 暗夜',
+          desc: '深海流光 + 暗夜液态玻璃',
+          patch: {
+            themeMode: 'dark', glassStyle: 'liquid', glassStrength: 0.84, readingSurface: true,
+            wallpaperId: 'deep-ocean-glass', wallpaperOpacity: 0.95, wallpaperBlur: 0,
+            wallpaperScrim: 0.36, wallpaperGlass: true, wallpaperPosition: 'center',
+            wallpaperBrightness: 0.96, wallpaperSaturation: 1.12
+          }
+        },
+        {
+          id: 'liquid-light',
+          name: '💧 液态琉璃 · 浅色',
+          desc: '苹果风浅色液态棱镜',
+          patch: {
+            themeMode: 'light', glassStyle: 'liquid', glassStrength: 0.84, readingSurface: true,
+            wallpaperId: 'liquid-prism-light', wallpaperOpacity: 0.96, wallpaperBlur: 0,
+            wallpaperScrim: 0.22, wallpaperGlass: true, wallpaperPosition: 'center',
+            wallpaperBrightness: 1.02, wallpaperSaturation: 1.12
+          }
+        },
+        {
+          id: 'gemini-starlight',
+          name: '✦ Gemini 星云 · 深空',
+          desc: '蓝紫星云极光配色',
+          patch: {
+            themeMode: 'dark', glassStyle: 'liquid', glassStrength: 0.82, readingSurface: true,
+            wallpaperId: 'gemini-aurora', wallpaperOpacity: 0.96, wallpaperBlur: 0,
+            wallpaperScrim: 0.38, wallpaperGlass: true, wallpaperPosition: 'center',
+            wallpaperBrightness: 0.98, wallpaperSaturation: 1.12
+          }
+        },
+        {
+          id: 'focus-minimal',
+          name: '🧊 极简磨砂 · 专注',
+          desc: '柔和低干扰磨砂质感',
+          patch: {
+            themeMode: 'auto', glassStyle: 'frosted', glassStrength: 0.65, readingSurface: true,
+            wallpaperBlur: 6, wallpaperScrim: 0.6, wallpaperGlass: true,
+            wallpaperBrightness: 0.96, wallpaperSaturation: 0.95
+          }
+        },
+        {
+          id: 'clean-native',
+          name: '📄 纯净原生',
+          desc: '关闭壁纸与玻璃，只保留工具',
+          patch: {
+            themeMode: 'auto', glassStyle: 'solid', wallpaperId: 'none',
+            wallpaperGlass: false, readingSurface: false
+          }
+        }
+      ];
+
+      let currentSettings = { ...DEFAULTS };
+      const $ = id => document.getElementById(id);
+
+      const CHECK_KEYS = [
+        'appearanceEnabled',
+        'readingSurface',
+        'contextCompactEnabled',
+        'autoCompactEnabled',
+        'showLiveThoughtChain',
+        'showSidebarDock',
+        'showSidebarMonitor',
+        'showContextCapsule',
+        'revealEnabled',
+        'geminiModelPicker',
+        'autoChinese',
+        'officePreviewEnabled'
+      ];
+
+      function renderPresets() {
+        const grid = $('presetGrid');
+        grid.innerHTML = '';
+        for (const p of PRESETS) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'preset-btn' + (currentSettings.activePreset === p.id ? ' active' : '');
+          btn.innerHTML = '<div class="preset-name"></div><div class="preset-desc"></div>';
+          btn.querySelector('.preset-name').textContent = p.name;
+          btn.querySelector('.preset-desc').textContent = p.desc;
+          btn.onclick = () => {
+            currentSettings = { ...currentSettings, ...p.patch, activePreset: p.id };
+            syncForm();
+            void saveCurrent(false);
+          };
+          grid.appendChild(btn);
+        }
+      }
+
+      function ensureCustomWallpaperOption(wpId) {
+        const sel = $('wallpaperId');
+        for (const opt of Array.from(sel.options)) {
+          if (opt.dataset.custom === '1') opt.remove();
+        }
+        if (wpId && !Array.from(sel.options).some(o => o.value === wpId)) {
+          const opt = document.createElement('option');
+          opt.value = wpId;
+          opt.textContent = wpId.startsWith('custom:') ? '自定义壁纸: ' + wpId.slice(7) : wpId;
+          opt.dataset.custom = '1';
+          sel.appendChild(opt);
+        }
+      }
+
+      function syncForm() {
+        ensureCustomWallpaperOption(currentSettings.wallpaperId);
+        $('themeMode').value = currentSettings.themeMode || 'dark';
+        $('glassStyle').value = currentSettings.glassStyle || 'liquid';
+        $('wallpaperId').value = currentSettings.wallpaperId || 'deep-ocean-glass';
+        $('compactCapsule').value = currentSettings.compactCapsule || 'auto';
+
+        const gs = Math.round((Number(currentSettings.glassStrength ?? 0.78)) * 100);
+        $('glassStrength').value = String(gs);
+        $('glassStrengthVal').textContent = gs + '%';
+
+        const scrim = Math.round((Number(currentSettings.wallpaperScrim ?? 0.36)) * 100);
+        $('wallpaperScrim').value = String(scrim);
+        $('wallpaperScrimVal').textContent = scrim + '%';
+
+        const threshold = Math.round(Number(currentSettings.autoCompactThreshold ?? 80));
+        $('autoCompactThreshold').value = String(threshold);
+        $('autoCompactThresholdVal').textContent = threshold + '%';
+
+        for (const k of CHECK_KEYS) {
+          $(k).checked = currentSettings[k] !== undefined ? Boolean(currentSettings[k]) : Boolean(DEFAULTS[k]);
+        }
+        renderPresets();
+        window.AGYPluginSettings?.resize?.();
+      }
+
+      function collectForm(markCustomPreset) {
+        const glassStyle = $('glassStyle').value;
+        const next = {
+          ...currentSettings,
+          themeMode: $('themeMode').value,
+          glassStyle,
+          wallpaperGlass: glassStyle !== 'solid',
+          wallpaperId: $('wallpaperId').value,
+          compactCapsule: $('compactCapsule').value,
+          glassStrength: Number($('glassStrength').value) / 100,
+          wallpaperScrim: Number($('wallpaperScrim').value) / 100,
+          autoCompactThreshold: Number($('autoCompactThreshold').value),
+        };
+        if (markCustomPreset) next.activePreset = 'custom';
+        for (const k of CHECK_KEYS) {
+          next[k] = Boolean($(k).checked);
+        }
+        return next;
+      }
+
+      async function saveCurrent(markCustom = true) {
+        currentSettings = collectForm(markCustom);
+        renderPresets();
+        const bridge = window.AGYPluginSettings;
+        if (!bridge) return;
+        await bridge.save(currentSettings, { restartIfRunning: true, silent: false });
+      }
+
+      for (const id of ['themeMode', 'glassStyle', 'wallpaperId', 'compactCapsule']) {
+        $(id).addEventListener('change', () => {
+          currentSettings = collectForm(true);
+          renderPresets();
+        });
+      }
+      $('glassStrength').addEventListener('input', () => {
+        $('glassStrengthVal').textContent = $('glassStrength').value + '%';
+      });
+      $('wallpaperScrim').addEventListener('input', () => {
+        $('wallpaperScrimVal').textContent = $('wallpaperScrim').value + '%';
+      });
+      $('autoCompactThreshold').addEventListener('input', () => {
+        $('autoCompactThresholdVal').textContent = $('autoCompactThreshold').value + '%';
+      });
+
+      $('saveBtn').addEventListener('click', () => { void saveCurrent(true); });
+      $('safeModeBtn').addEventListener('click', () => {
+        const next = { ...currentSettings };
+        for (const k of ['appearanceEnabled', 'geminiModelPicker', 'autoChinese', 'showLiveThoughtChain', 'contextCompactEnabled', 'autoCompactEnabled', 'showSidebarDock', 'showSidebarMonitor', 'showContextCapsule', 'officePreviewEnabled', 'revealEnabled']) {
+          next[k] = false;
+        }
+        currentSettings = next;
+        syncForm();
+        void saveCurrent(false);
+      });
+      $('resetBtn').addEventListener('click', async () => {
+        currentSettings = { ...DEFAULTS };
+        syncForm();
+        if (window.AGYPluginSettings) {
+          await window.AGYPluginSettings.reset(currentSettings);
+        }
+      });
+      $('repoBtn').addEventListener('click', () => {
+        window.AGYPluginSettings?.openExternalUrl('https://github.com/hongyanmo/agy-beautify');
+      });
+
+      if (window.AGYPluginSettings) {
+        window.AGYPluginSettings.onReady(({ settings, running }) => {
+          currentSettings = { ...DEFAULTS, ...(settings || {}) };
+          const pill = $('statusPill');
+          pill.textContent = running ? '运行中' : '未运行';
+          pill.className = 'pill' + (running ? ' ok' : '');
+          syncForm();
+        });
+      } else {
+        syncForm();
+      }
+    })();
+  </script>
+</body>
+</html>

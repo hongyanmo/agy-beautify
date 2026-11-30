@@ -265,7 +265,10 @@ export function openTerminalInFolder(raw, { platform = process.platform, statImp
   if (!resolved.ok) return resolved;
   if (platform === 'win32') {
     const escaped = resolved.folderPath.replace(/'/g, "''");
-    const psExe = path.win32.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    const sysRoot = process.env.SystemRoot;
+    const psExe = sysRoot
+      ? path.win32.join(sysRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+      : 'powershell.exe';
     try {
       spawnImpl('wt.exe', ['-d', resolved.folderPath], { windowsHide: false });
     } catch {

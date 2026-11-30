@@ -4,6 +4,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { ZH_EXACT, ZH_PATTERNS } from './i18n_dict.mjs';
 import { loopbackFetch } from './loopback_fetch.mjs';
+import { discoverLiveHubEndpoints } from './telemetry.mjs';
 
 const INSTANCE_TS = Date.now();
 const INTERVAL_MS = 1500;
@@ -430,6 +431,7 @@ function pageInstallBeautifyRuntime(
   const syncNoTunNoticeBanner = () => {
     const px = telemetry?.proxy;
     const shouldShow = !disposed
+      && !settings._agyDockManaged
       && settings.noTunModuleEnabled !== false
       && Boolean(settings.onboardingCompleted)
       && (px?.platform === 'win32' || px?.platform === 'darwin' || px?.platform === 'linux')
@@ -2685,7 +2687,7 @@ function pageInstallBeautifyRuntime(
 
     const hdr = document.createElement('div');
     hdr.className = 'hdr';
-    const upd = telemetry?.update;
+    const upd = settings._agyDockManaged ? null : telemetry?.update;
     const brandWrap = document.createElement('div');
     brandWrap.className = 'brand';
     brandWrap.innerHTML = `<span class="spark">✦</span><span>AGY Beautify</span>`;
@@ -3054,7 +3056,7 @@ function pageInstallBeautifyRuntime(
         checks.appendChild(p);
       }
       const pxSnap = telemetry?.proxy;
-      if (pxSnap && s.noTunModuleEnabled !== false) {
+      if (pxSnap && !s._agyDockManaged && s.noTunModuleEnabled !== false) {
         const pxPill = document.createElement('button');
         pxPill.type = 'button';
         const pxLive = Boolean(pxSnap.running?.injected);
@@ -3118,7 +3120,7 @@ function pageInstallBeautifyRuntime(
       }
       // Compact No-TUN Proxy Bridge card inside Quick Studio Usage tab
       const px = telemetry?.proxy;
-      if (px && s.noTunModuleEnabled !== false) {
+      if (px && !s._agyDockManaged && s.noTunModuleEnabled !== false) {
         const pxBox = document.createElement('div');
         pxBox.style.cssText = 'margin-top:8px;padding:8px 10px;border-radius:11px;background:' + (dark ? 'rgba(255,255,255,0.045)' : 'rgba(15,23,42,0.038)') + ';border:1px solid ' + (dark ? 'rgba(255,255,255,0.1)' : 'rgba(15,23,42,0.08)') + ';';
         const pxRunning = Boolean(px.running?.injected);
@@ -3203,36 +3205,38 @@ function pageInstallBeautifyRuntime(
         box.appendChild(pxBox);
       }
       // Subtle version & manual update check footer in Usage tab
-      const uFoot = document.createElement('div');
-      uFoot.className = 'upd-foot';
-      const curVer = upd?.currentVersion ? `v${upd.currentVersion}` : 'AGY Beautify';
-      const stTxt = upd?.hasUpdate
-        ? `发现新版 v${upd.latestVersion}`
-        : upd?.status === 'updating'
-          ? '正在更新...'
-          : upd?.status === 'checking'
-            ? '正在检查...'
-            : curVer;
-      uFoot.innerHTML = `<span>${escHtml(stTxt)}</span>`;
-      const actLink = document.createElement('button');
-      actLink.type = 'button';
-      actLink.className = 'upd-link';
-      if (upd?.hasUpdate) {
-        actLink.textContent = `⬆ 一键更新 v${upd.latestVersion}`;
-        actLink.onclick = () => {
-          actLink.textContent = '更新中...';
-          showToast(`正在下载并更新至 v${upd.latestVersion}...`);
-          invokeSidecar({ action: 'installUpdate' });
-        };
-      } else {
-        actLink.textContent = '检查更新';
-        actLink.onclick = () => {
-          actLink.textContent = '检查中...';
-          invokeSidecar({ action: 'checkUpdate' });
-        };
+      if (!s._agyDockManaged) {
+        const uFoot = document.createElement('div');
+        uFoot.className = 'upd-foot';
+        const curVer = upd?.currentVersion ? `v${upd.currentVersion}` : 'AGY Beautify';
+        const stTxt = upd?.hasUpdate
+          ? `发现新版 v${upd.latestVersion}`
+          : upd?.status === 'updating'
+            ? '正在更新...'
+            : upd?.status === 'checking'
+              ? '正在检查...'
+              : curVer;
+        uFoot.innerHTML = `<span>${escHtml(stTxt)}</span>`;
+        const actLink = document.createElement('button');
+        actLink.type = 'button';
+        actLink.className = 'upd-link';
+        if (upd?.hasUpdate) {
+          actLink.textContent = `⬆ 一键更新 v${upd.latestVersion}`;
+          actLink.onclick = () => {
+            actLink.textContent = '更新中...';
+            showToast(`正在下载并更新至 v${upd.latestVersion}...`);
+            invokeSidecar({ action: 'installUpdate' });
+          };
+        } else {
+          actLink.textContent = '检查更新';
+          actLink.onclick = () => {
+            actLink.textContent = '检查中...';
+            invokeSidecar({ action: 'checkUpdate' });
+          };
+        }
+        uFoot.appendChild(actLink);
+        box.appendChild(uFoot);
       }
-      uFoot.appendChild(actLink);
-      box.appendChild(uFoot);
     }
     if (isFirstMount) repositionStudio();
   };
@@ -4725,7 +4729,7 @@ function pageInstallBeautifyRuntime(
             <button type="button" data-p="month" class="${monitorPeriod === 'month' ? 'on' : ''}">近 30 天</button>
             <button type="button" data-p="all" class="${monitorPeriod === 'all' ? 'on' : ''}">全部</button>
           </div>
-          ${telemetry?.update?.hasUpdate ? `<button type="button" class="act-btn" id="monUpdate" style="border-color:rgba(52,211,153,0.55);color:${dark ? '#6ee7b7' : '#047857'};" title="发现新版本 v${escHtml(telemetry.update.latestVersion)}，点击一键下载更新">${telemetry.update.status === 'updating' ? '更新中...' : `⬆ 更新 v${escHtml(telemetry.update.latestVersion)}`}</button>` : ''}
+          ${!settings._agyDockManaged && telemetry?.update?.hasUpdate ? `<button type="button" class="act-btn" id="monUpdate" style="border-color:rgba(52,211,153,0.55);color:${dark ? '#6ee7b7' : '#047857'};" title="发现新版本 v${escHtml(telemetry.update.latestVersion)}，点击一键下载更新">${telemetry.update.status === 'updating' ? '更新中...' : `⬆ 更新 v${escHtml(telemetry.update.latestVersion)}`}</button>` : ''}
           <button type="button" class="act-btn" id="monRefresh">↻ 刷新</button>
           <button type="button" class="act-btn" id="monClose">✕ 返回对话</button>
         </div>
@@ -6892,7 +6896,7 @@ function pageInstallBeautifyRuntime(
             </div>
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
               <button type="button" class="btn-sm" id="wzSafeMode">🛡️ 一键安全模式 (全静音)</button>
-              <button type="button" class="btn-sm err" id="wzUninstallBtn">🗑️ 一键卸载本插件</button>
+              ${settings._agyDockManaged ? '' : '<button type="button" class="btn-sm err" id="wzUninstallBtn">🗑️ 一键卸载本插件</button>'}
             </div>
           </div>
         </div>
@@ -7597,7 +7601,44 @@ function buildRuntimeBundle(owner, initialSettings) {
   return { code, hash };
 }
 
+export function createHubOriginsResolver(productRoots = [], now = Date.now) {
+  let cache = { origins: new Set(), at: 0 };
+  return async function hubOrigins() {
+    const t = now();
+    if (cache.origins.size > 0 && t - cache.at < 10_000) return cache.origins;
+    const hubs = discoverLiveHubEndpoints(productRoots);
+    const verified = new Set();
+    for (const h of hubs.slice(0, 6)) {
+      try {
+        const res = await loopbackFetch(`http://127.0.0.1:${h.httpPort}/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-codeium-csrf-token': h.csrfToken },
+          body: '{}',
+          redirect: 'error',
+          signal: AbortSignal.timeout(1500),
+        });
+        await res.body?.cancel();
+        if (res.ok) verified.add(new URL(`https://127.0.0.1:${h.httpsPort}`).origin);
+      } catch {}
+    }
+    if (verified.size > 0) cache = { origins: verified, at: t };
+    return verified;
+  };
+}
+
+function isLoopbackHttpsUrl(rawUrl) {
+  try {
+    const u = new URL(rawUrl);
+    return u.protocol === 'https:' && (u.hostname === '127.0.0.1' || u.hostname === 'localhost') && Boolean(u.port);
+  } catch {
+    return false;
+  }
+}
+
+const WORKBENCH_CHECK_EXPR = `Boolean(window === window.top && location.protocol === 'https:' && (location.hostname === '127.0.0.1' || location.hostname === 'localhost') && (location.pathname.startsWith('/c/') || document.querySelector('[data-testid="model-selector-trigger"],[data-main-content-header="true"],[data-testid="agent-input-box"],[data-testid="home-greeting"],[data-testid="conversation-view"]')))`;
+
 export function startBeautifyInjector({
+  cdpPort = 0,
   productRoots = [],
   getSettings,
   getSettingsMeta,
@@ -7613,6 +7654,9 @@ export function startBeautifyInjector({
   const owner = INSTANCE_TS;
   const sockets = new Map();
   const composerOrigin = createComposerOriginResolver(productRoots);
+  const hubOrigins = createHubOriginsResolver(productRoots);
+  const requestedPort = Number.isInteger(Number(cdpPort)) && Number(cdpPort) > 0 && Number(cdpPort) < 65536 ? Number(cdpPort) : 0;
+  let activePort = requestedPort || null;
   let cachedPages = [];
   let lastListAt = 0;
   let lastErr = '';
@@ -7713,34 +7757,63 @@ export function startBeautifyInjector({
     return entry;
   };
 
+  const resolveCandidatePorts = () => {
+    const ports = [];
+    if (requestedPort) ports.push(requestedPort);
+    try {
+      const filePort = Number(readFileSync(resolveDevToolsPortFile(), 'utf8').split(/\r?\n/)[0].trim());
+      if (Number.isInteger(filePort) && filePort >= 1 && filePort <= 65535 && !ports.includes(filePort)) {
+        ports.push(filePort);
+      }
+    } catch {}
+    return ports;
+  };
+
   const listPages = async () => {
     const now = Date.now();
     if (lastListAt && now - lastListAt < 4000) return cachedPages;
-    let port;
-    try { port = readFileSync(resolveDevToolsPortFile(), 'utf8').split(/\r?\n/)[0].trim(); }
-    catch { cdpState = 'missing'; logOnce('DevToolsActivePort not found'); return []; }
-    try {
-      if (!/^\d{1,5}$/.test(port) || Number(port) < 1 || Number(port) > 65535) throw new Error('invalid CDP port');
-      const res = await loopbackFetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(3000), redirect: 'error' });
-      if (!res.ok) throw new Error('HTTP ' + res.status);
-      const targets = await res.json();
-      const origin = await composerOrigin();
-      const wsOrigin = new URL('ws://127.0.0.1:' + Number(port)).origin;
-      cachedPages = targets.filter(t => {
-        if (!origin || t?.type !== 'page' || typeof t.id !== 'string' || !t.id || !URL.canParse(t.url) || new URL(t.url).origin !== origin || !URL.canParse(t.webSocketDebuggerUrl)) return false;
-        const ws = new URL(t.webSocketDebuggerUrl);
-        return ws.origin === wsOrigin && ws.pathname === '/devtools/page/' + t.id && !ws.username && !ws.password;
-      });
-      lastListAt = now;
-      cdpState = origin ? 'ok' : 'unverified';
-      const ids = new Set(cachedPages.map(t => t.id));
-      for (const [id, entry] of sockets) if (!ids.has(id) || entry.origin !== origin) retire(entry, id);
-      return cachedPages;
-    } catch (err) {
-      cdpState = 'unreachable';
-      logOnce('CDP list failed: ' + err.message);
+    const candidatePorts = resolveCandidatePorts();
+    if (candidatePorts.length === 0) {
+      cdpState = 'missing';
+      activePort = null;
+      logOnce('DevToolsActivePort not found');
       return [];
     }
+    let lastListErr = null;
+    for (const port of candidatePorts) {
+      try {
+        const res = await loopbackFetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(3000), redirect: 'error' });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const targets = await res.json();
+        const exactOrigin = await composerOrigin();
+        const allowedOrigins = exactOrigin ? new Set([exactOrigin]) : await hubOrigins();
+        const wsOrigin = new URL('ws://127.0.0.1:' + port).origin;
+        cachedPages = targets.filter(t => {
+          if (t?.type !== 'page' || typeof t.id !== 'string' || !t.id || !URL.canParse(t.url) || !URL.canParse(t.webSocketDebuggerUrl)) return false;
+          const targetOrigin = new URL(t.url).origin;
+          if (allowedOrigins.size > 0) {
+            if (!allowedOrigins.has(targetOrigin)) return false;
+          } else if (!isLoopbackHttpsUrl(t.url)) {
+            return false;
+          }
+          const ws = new URL(t.webSocketDebuggerUrl);
+          return ws.origin === wsOrigin && ws.pathname === '/devtools/page/' + t.id && !ws.username && !ws.password;
+        });
+        activePort = port;
+        lastListAt = now;
+        cdpState = (allowedOrigins.size > 0 || cachedPages.length > 0) ? 'ok' : 'unverified';
+        const ids = new Set(cachedPages.map(t => t.id));
+        for (const [id, entry] of sockets) {
+          if (!ids.has(id) || (allowedOrigins.size > 0 && !allowedOrigins.has(entry.origin))) retire(entry, id);
+        }
+        return cachedPages;
+      } catch (err) {
+        lastListErr = err;
+      }
+    }
+    cdpState = 'unreachable';
+    logOnce('CDP list failed: ' + (lastListErr?.message || 'unknown error'));
+    return [];
   };
 
   const tick = async () => {
@@ -7772,6 +7845,8 @@ export function startBeautifyInjector({
           const entry = sockets.get(target.id) || (await connect(target));
           const ctx = entry.context;
           if (!ctx) continue;
+          const isWorkbench = await evaluate(entry, ctx, WORKBENCH_CHECK_EXPR);
+          if (!isWorkbench || stopped) continue;
           const status = await evaluate(entry, ctx, `globalThis.__agyBeautifyRuntime ? { owner: globalThis.__agyBeautifyRuntime.owner, hash: globalThis.__agyBeautifyRuntime.hash, convId: globalThis.__agyBeautifyRuntime.readConversationId() } : null`);
           if (status === undefined || stopped) continue;
           if (status?.owner > owner) { await stop(); return; }
@@ -7802,7 +7877,8 @@ export function startBeautifyInjector({
           }
 
           if (getTelemetry) {
-            const tele = await getTelemetry(convId);
+            const httpsPort = Number(new URL(entry.origin).port) || 0;
+            const tele = await getTelemetry(convId, { httpsPort });
             const teleJson = JSON.stringify(tele);
             if (entry.lastTelemetryJson !== teleJson) {
               await evaluate(entry, ctx, `globalThis.__agyBeautifyRuntime?.updateTelemetry(${teleJson})`);
@@ -7876,5 +7952,5 @@ export function startBeautifyInjector({
 
   const timer = setInterval(tick, INTERVAL_MS);
   void tick();
-  return { stop, tick, triggerCompact, openWizard, probeLiveDom, cleanupOrphanedResidue, status: () => cdpState, attachedPages: () => sockets.size };
+  return { stop, tick, triggerCompact, openWizard, probeLiveDom, cleanupOrphanedResidue, status: () => cdpState, attachedPages: () => sockets.size, cdpPort: () => activePort };
 }

@@ -6,3 +6,6 @@ desktop.ini
 node_modules/
 dist/
 *.zip
+agy-dock.pid.json
+settings.json
+*.tmp.*

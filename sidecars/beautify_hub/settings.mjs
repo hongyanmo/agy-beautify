@@ -1,11 +1,14 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+const IS_AGY_DOCK = process.env.AGY_DOCK_MODE === '1';
+const PLUGIN_ROOT_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
+
 export const ONBOARDING_VERSION = 1;
 
-export const MODULES_CATALOG = [
+const RAW_MODULES_CATALOG = [
   {
     id: 'appearance',
     settingKey: 'appearanceEnabled',
@@ -140,11 +143,15 @@ export const MODULES_CATALOG = [
   },
 ];
 
-export const MODULE_PROFILES = [
+export const MODULES_CATALOG = IS_AGY_DOCK
+  ? RAW_MODULES_CATALOG.filter(m => m.id !== 'noTunProxy' && m.id !== 'autoUpdate')
+  : RAW_MODULES_CATALOG;
+
+const RAW_MODULE_PROFILES = [
   {
     id: 'full',
     name: '✨ 全能满血版',
-    desc: '开启全部 12 项功能模块',
+    desc: IS_AGY_DOCK ? '开启全部 10 项核心功能模块' : '开启全部 12 项功能模块',
     patch: {
       appearanceEnabled: true,
       autoChinese: true,
@@ -199,6 +206,10 @@ export const MODULE_PROFILES = [
     },
   },
 ];
+
+export const MODULE_PROFILES = IS_AGY_DOCK
+  ? RAW_MODULE_PROFILES.map(({ patch: { noTunModuleEnabled: _n, autoCheckUpdate: _u, ...rest }, ...p }) => ({ ...p, patch: rest }))
+  : RAW_MODULE_PROFILES;
 
 export const DEFAULT_SETTINGS = {
   // Modular Onboarding Wizard state
@@ -363,6 +374,7 @@ export function getConfigDir() {
 }
 
 export function getSettingsFilePath() {
+  if (IS_AGY_DOCK) return join(PLUGIN_ROOT_DIR, 'settings.json');
   return join(getConfigDir(), 'settings.json');
 }
 
@@ -764,20 +776,44 @@ function sanitizeSettings(raw) {
 
 export function createSettingsStore(filePath = getSettingsFilePath()) {
   let cached = null;
-  const existedAtStart = existsSync(filePath);
-  const read = () => {
-    if (cached) return cached;
+  let lastMtimeMs = -1;
+  const isDefaultStore = resolve(filePath) === resolve(getSettingsFilePath());
+  const legacyPath = join(getConfigDir(), 'settings.json');
+  const existedAtStart = existsSync(filePath) || (IS_AGY_DOCK && isDefaultStore && existsSync(legacyPath));
+  const readMtime = target => {
     try {
-      cached = sanitizeSettings(JSON.parse(readFileSync(filePath, 'utf8')));
+      return statSync(target).mtimeMs;
+    } catch {
+      return -1;
+    }
+  };
+  const read = () => {
+    const mtime = readMtime(filePath);
+    if (cached && mtime === lastMtimeMs) return cached;
+    try {
+      if (mtime >= 0) {
+        cached = sanitizeSettings(JSON.parse(readFileSync(filePath, 'utf8')));
+        lastMtimeMs = mtime;
+      } else if (IS_AGY_DOCK && isDefaultStore && existsSync(legacyPath)) {
+        cached = sanitizeSettings(JSON.parse(readFileSync(legacyPath, 'utf8')));
+        lastMtimeMs = -1;
+      } else {
+        cached = sanitizeSettings(DEFAULT_SETTINGS);
+        lastMtimeMs = -1;
+      }
     } catch {
       cached = sanitizeSettings(DEFAULT_SETTINGS);
+      lastMtimeMs = mtime;
     }
     return cached;
   };
   const write = next => {
     cached = sanitizeSettings(next);
     mkdirSync(dirname(filePath), { recursive: true });
-    writeFileSync(filePath, JSON.stringify(cached, null, 2) + '\n', 'utf8');
+    const tmp = `${filePath}.tmp.${process.pid}`;
+    writeFileSync(tmp, JSON.stringify(cached, null, 2) + '\n', 'utf8');
+    renameSync(tmp, filePath);
+    lastMtimeMs = readMtime(filePath);
     return cached;
   };
   const update = patch => write({ ...read(), ...(patch && typeof patch === 'object' ? patch : {}) });

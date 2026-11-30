@@ -1,8 +1,56 @@
 import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, extname, join, relative } from 'node:path';
-import { resolveAntigravityExecutable } from './proxy_bridge.mjs';
+import { basename, dirname, extname, join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { MODULES_CATALOG } from './settings.mjs';
+
+const PLUGIN_ROOT_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+const DEFAULT_PLUGINS_DIR = join(homedir(), '.gemini', 'config', 'plugins');
+
+export function resolveAntigravityExecutable(execPath = process.execPath) {
+  if (execPath && /antigravity(\.exe)?$/i.test(basename(execPath)) && existsSync(execPath)) {
+    return execPath;
+  }
+  if (process.platform === 'win32') {
+    const localApp = process.env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local');
+    const cands = [
+      join(localApp, 'Programs', 'antigravity', 'Antigravity.exe'),
+      join(localApp, 'Programs', 'Antigravity', 'Antigravity.exe'),
+    ];
+    for (const c of cands) {
+      if (existsSync(c)) return c;
+    }
+  }
+  if (process.platform === 'darwin') {
+    const macCands = [
+      '/Applications/Antigravity.app/Contents/MacOS/Antigravity',
+      join(homedir(), 'Applications', 'Antigravity.app', 'Contents', 'MacOS', 'Antigravity'),
+    ];
+    for (const c of macCands) {
+      if (existsSync(c)) return c;
+    }
+  }
+  if (process.platform === 'linux') {
+    const linuxCands = [
+      '/usr/bin/antigravity',
+      '/usr/share/antigravity/antigravity',
+      '/opt/Antigravity/antigravity',
+      '/opt/antigravity/antigravity',
+      '/snap/bin/antigravity',
+      '/usr/local/bin/antigravity',
+      join(homedir(), '.local', 'bin', 'antigravity'),
+      join(homedir(), '.local', 'share', 'antigravity', 'antigravity'),
+    ];
+    for (const c of linuxCands) {
+      if (existsSync(c)) return c;
+    }
+    for (const dir of String(process.env.PATH || '').split(':').filter(Boolean)) {
+      const cand = join(dir, 'antigravity');
+      if (existsSync(cand)) return cand;
+    }
+  }
+  return '';
+}
 
 export const TESTED_OFFICIAL_VERSION = '2.36.0';
 const TESTED_ELECTRON_VERSION = '44.9.1';
@@ -68,7 +116,7 @@ function resolveCandidateInstallDirs(antigravityInstallDir, antigravityExe) {
       if (st.isFile() && st.size > 0 && st.size < 16384) {
         const txt = readFileSync(antigravityExe, 'utf8');
         if (txt.startsWith('#!')) {
-          const m = /((?:\/[a-zA-Z0-9._-]+)+\/antigravity(?:\/[a-zA-Z0-9._-]+)?)/i.exec(txt);
+          const m = /((?:[A-Za-z]:)?(?:\/[a-zA-Z0-9._-]+)+\/antigravity(?:\/[a-zA-Z0-9._-]+)?)/i.exec(txt);
           if (m?.[1]) {
             const target = m[1];
             if (existsSync(target)) {
@@ -305,12 +353,16 @@ function isPluginEnabledInConfig(configJson, dirName, manifestName) {
 }
 
 function analyzeInstalledPlugin(pluginDir, dirName, configJson) {
-  const manifest = safeReadJson(join(pluginDir, 'plugin.json')) || {};
-  const id = String(manifest.name || dirName).trim() || dirName;
+  const nativeManifest = safeReadJson(join(pluginDir, 'plugin.json'));
+  const agyManifest = safeReadJson(join(pluginDir, 'agy-plugin.json'));
+  const manifest = nativeManifest || agyManifest || {};
+  const id = String(manifest.id || manifest.name || dirName).trim() || dirName;
   const displayName = String(manifest.displayName || manifest.name || dirName).trim();
   const version = String(manifest.version || '').trim();
   const description = String(manifest.description || '').trim();
-  const enabled = isPluginEnabledInConfig(configJson, dirName, manifest.name);
+  const enabled = agyManifest && typeof agyManifest.enabled === 'boolean' && !nativeManifest
+    ? agyManifest.enabled
+    : isPluginEnabledInConfig(configJson, dirName, manifest.name || manifest.id);
   const sidecarsDir = join(pluginDir, 'sidecars');
   const hasSidecar = existsSync(sidecarsDir);
 
@@ -697,9 +749,9 @@ function normalizeLiveDomSignals(liveDomSignals) {
 }
 
 export function scanPluginConflicts({
-  pluginsDir = join(homedir(), '.gemini', 'config', 'plugins'),
+  pluginsDir = DEFAULT_PLUGINS_DIR,
   configPath = join(homedir(), '.gemini', 'config', 'config.json'),
-  selfPluginId = 'agy-beautify',
+  selfPluginId = 'hongyanmo.agy-beautify',
   settings = {},
   liveDomSignals = null,
   antigravityInstallDir = '',
@@ -710,18 +762,30 @@ export function scanPluginConflicts({
   const configJson = existsSync(configPath) ? safeReadJson(configPath) : null;
   const plugins = [];
   const rawConflicts = [];
+  const selfIds = new Set(['agy-beautify', 'hongyanmo.agy-beautify', 'haoan33.agy-beautify', selfPluginId].filter(Boolean));
+  const seenPluginKeys = new Set();
 
-  if (existsSync(pluginsDir)) {
+  const scanDirs = [pluginsDir];
+  if (pluginsDir === DEFAULT_PLUGINS_DIR) {
+    const siblingPluginsDir = dirname(PLUGIN_ROOT_DIR);
+    if (basename(siblingPluginsDir).toLowerCase() === 'plugins' && resolve(siblingPluginsDir) !== resolve(pluginsDir)) {
+      scanDirs.push(siblingPluginsDir);
+    }
+  }
+
+  for (const dirRoot of scanDirs) {
+    if (!dirRoot || !existsSync(dirRoot)) continue;
     let entries = [];
-    try { entries = readdirSync(pluginsDir, { withFileTypes: true }); }
+    try { entries = readdirSync(dirRoot, { withFileTypes: true }); }
     catch { entries = []; }
 
     for (const ent of entries) {
       if (!ent.isDirectory()) continue;
-      if (ent.name === selfPluginId || ent.name.startsWith('.')) continue;
-      const pDir = join(pluginsDir, ent.name);
+      if (selfIds.has(ent.name) || ent.name.startsWith('.')) continue;
+      const pDir = join(dirRoot, ent.name);
       const info = analyzeInstalledPlugin(pDir, ent.name, configJson);
-      if (info.id === selfPluginId) continue;
+      if (selfIds.has(info.id) || seenPluginKeys.has(info.id)) continue;
+      seenPluginKeys.add(info.id);
 
       const capIds = [...new Set(info.detected.map(d => d.moduleId))];
       let activeForPlugin = 0;
