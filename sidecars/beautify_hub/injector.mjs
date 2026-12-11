@@ -1113,6 +1113,23 @@ function pageInstallBeautifyRuntime(
           background: transparent !important;
           background-color: transparent !important;
         }
+        /* Break Chromium Backdrop Root traps (mask-image / contain / content-visibility / isolation) on chat scroll containers so AI reply cards & bubbles truly blur the wallpaper */
+        [data-main-content-body],
+        [data-testid="conversation-view"],
+        [data-testid="conversation-view"] > div,
+        [data-testid="conversation-view"] > div > div,
+        [data-testid="conversation-view"] [class*="overflow-y"],
+        [data-testid="overview-panel-host"],
+        [data-testid="overview-panel-host"] > div,
+        [data-testid="agent-response"],
+        [data-testid="agent-response"] > div,
+        [data-testid="user-input-step"] {
+          mask-image: none !important;
+          -webkit-mask-image: none !important;
+          contain: none !important;
+          content-visibility: visible !important;
+          isolation: auto !important;
+        }
         /* Soften macOS/Windows inset sheet hairline frame so wallpaper flows seamlessly edge-to-edge */
         .agy-sheet[data-sheet-inset] [data-main-content-body]::after {
           box-shadow: inset 0 0 0 0.5px ${dark ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.06)'} !important;
@@ -1161,6 +1178,9 @@ function pageInstallBeautifyRuntime(
       const readingBg = dark
         ? 'linear-gradient(160deg, rgba(14,19,33,0.62) 0%, rgba(11,15,27,0.52) 100%)'
         : 'linear-gradient(160deg, rgba(255,255,255,0.66) 0%, rgba(248,250,255,0.54) 100%)';
+      const popoverBg = dark
+        ? 'linear-gradient(155deg, rgba(22,29,48,0.68) 0%, rgba(14,19,34,0.58) 100%)'
+        : 'linear-gradient(155deg, rgba(255,255,255,0.82) 0%, rgba(244,248,255,0.70) 100%)';
       const rim = dark ? 'rgba(255,255,255,0.16)' : 'rgba(255,255,255,0.82)';
       const innerTop = dark ? 'rgba(255,255,255,0.22)' : 'rgba(255,255,255,0.95)';
       const innerBot = dark ? 'rgba(129,140,248,0.18)' : 'rgba(99,102,241,0.13)';
@@ -1230,38 +1250,200 @@ function pageInstallBeautifyRuntime(
           border-color: ${dark ? 'rgba(129,140,248,0.52)' : 'rgba(99,102,241,0.45)'} !important;
           box-shadow: ${shadow}, 0 0 0 1px ${dark ? 'rgba(129,140,248,0.25)' : 'rgba(99,102,241,0.18)'}, inset 0 1.5px 1px ${innerTop} !important;
         }
-        /* User Message Bubble - Liquid Glass Droplet */
+        /* User Message Bubble - Liquid Glass Droplet (GPU-stabilized so overlapping menus never flash black) */
         [data-testid="user-message-bubble"],
         .agy-user-bubble {
           background: ${bubbleBg} !important;
-          backdrop-filter: blur(${Math.max(12, blurPx - 4)}px) saturate(${satPct}%) !important;
+          backdrop-filter: blur(${Math.max(12, blurPx - 4)}px) saturate(145%) !important;
+          -webkit-backdrop-filter: blur(${Math.max(12, blurPx - 4)}px) saturate(145%) !important;
           border: 1px solid ${rim} !important;
           box-shadow: ${softShadow}, inset 0 1px 0 ${innerTop}, inset 0 -1px 1px ${innerBot} !important;
+          transform: translate3d(0, 0, 0) !important;
+          backface-visibility: hidden !important;
         }
-        /* Cards: Artifacts, Changed Files, Live Task Checklists */
+        /* Cards: Artifacts, Changed Files, Live Task Checklists (GPU-stabilized) */
         .artifact-card,
         [data-testid="step-plan"],
         [data-testid="changed-files-card"] > div,
         [data-testid="changed-files-card-header"] {
           background: ${cardBg} !important;
-          backdrop-filter: blur(${Math.max(12, blurPx - 6)}px) saturate(${satPct}%) !important;
+          backdrop-filter: blur(${Math.max(12, blurPx - 6)}px) saturate(145%) !important;
+          -webkit-backdrop-filter: blur(${Math.max(12, blurPx - 6)}px) saturate(145%) !important;
           border-color: ${rim} !important;
           box-shadow: ${softShadow}, inset 0 1px 0 ${innerTop} !important;
+          transform: translate3d(0, 0, 0) !important;
+          backface-visibility: hidden !important;
+        }
+        /* Floating Overview Panel:
+           Case 1: Overview opened inside a Radix dropdown/popover -> let the outer Radix popover own the ONLY glass layer & border, keep inner overview-panel completely transparent so NO double corners & NO double-dark stack!
+           Case 2: Overview opened outside Radix (overlay/docked host) -> overview-panel owns the single glass layer & border. */
+        [data-testid="overview-panel-host-overlay"],
+        [data-testid="overview-panel-host-overlay"] *:has([data-testid="overview-panel"]),
+        div:has(> [data-testid="overview-panel"]):not([data-radix-popper-content-wrapper] *):not([data-radix-popper-content-wrapper]) {
+          background: transparent !important;
+          background-color: transparent !important;
+          border: none !important;
+          outline: none !important;
+          box-shadow: none !important;
+          backdrop-filter: none !important;
+          -webkit-backdrop-filter: none !important;
+          contain: none !important;
+          isolation: auto !important;
+          animation: none !important;
+          transition: none !important;
+        }
+        [data-radix-popper-content-wrapper] [data-testid="overview-panel"] {
+          background: transparent !important;
+          background-color: transparent !important;
+          backdrop-filter: none !important;
+          -webkit-backdrop-filter: none !important;
+          border: none !important;
+          outline: none !important;
+          box-shadow: none !important;
+          border-radius: inherit !important;
+          animation: none !important;
+          transition: none !important;
+        }
+        [data-testid="overview-panel"]:not([data-radix-popper-content-wrapper] [data-testid="overview-panel"]) {
+          background: ${popoverBg} !important;
+          background-color: transparent !important;
+          backdrop-filter: blur(${blurPx}px) saturate(145%) !important;
+          -webkit-backdrop-filter: blur(${blurPx}px) saturate(145%) !important;
+          border: 1px solid ${rim} !important;
+          border-radius: 14px !important;
+          overflow: hidden !important;
+          box-shadow: ${shadow}, inset 0 1px 0 ${innerTop}, inset 0 -1px 1px ${innerBot} !important;
+          animation: none !important;
+          transition: none !important;
+          transform: translate3d(0, 0, 0) !important;
+          backface-visibility: hidden !important;
+        }
+        [data-testid="overview-panel"] > div,
+        [data-testid="overview-panel"] > div > div,
+        [data-testid="overview-panel"] .bg-sidebar,
+        [data-testid="overview-panel"] .bg-popover,
+        [data-testid="overview-panel"] .bg-card,
+        [data-testid="overview-panel"] .bg-background,
+        [data-testid="overview-panel"] .surface-opaque,
+        [data-testid="overview-panel"] .surface-glass {
+          background: transparent !important;
+          background-color: transparent !important;
+          backdrop-filter: none !important;
+          -webkit-backdrop-filter: none !important;
+          box-shadow: none !important;
+          outline: none !important;
+        }
+        [data-testid="overview-panel"] > div {
+          border: none !important;
+          border-radius: 0 !important;
+        }
+        /* Primary Menus, Secondary Submenus & Model Selector:
+           Combine ::before (so parent menu NEVER blocks Chromium backdrop-filter on nested submenus A -> B)
+           WITH animation:none / transition:none (so zero open/hover flicker!) */
+        [data-radix-popper-content-wrapper] {
+          animation: none !important;
+          transition: none !important;
+        }
+        [data-radix-popper-content-wrapper] > [role="menu"],
+        [data-radix-popper-content-wrapper] > [role="listbox"],
+        [data-radix-popper-content-wrapper] > [role="dialog"],
+        [data-radix-popper-content-wrapper] > [data-side]:not([role="tooltip"]) {
+          position: relative !important;
+        }
+        [data-radix-popper-content-wrapper] > [role="menu"],
+        [data-radix-popper-content-wrapper] > [role="listbox"],
+        [data-radix-popper-content-wrapper] > [role="dialog"],
+        [data-radix-popper-content-wrapper] > [data-side]:not([role="tooltip"]),
+        [role="menu"]:not(.agy-office-preview-host),
+        [role="listbox"] {
+          background: transparent !important;
+          background-color: transparent !important;
+          backdrop-filter: none !important;
+          -webkit-backdrop-filter: none !important;
+          border: 1px solid ${rim} !important;
+          border-radius: 14px !important;
+          box-shadow: ${shadow}, inset 0 1px 0 ${innerTop}, inset 0 -1px 1px ${innerBot} !important;
+          animation: none !important;
+          transition: none !important;
+        }
+        [data-radix-popper-content-wrapper] > [role="menu"]::before,
+        [data-radix-popper-content-wrapper] > [role="listbox"]::before,
+        [data-radix-popper-content-wrapper] > [role="dialog"]::before,
+        [data-radix-popper-content-wrapper] > [data-side]:not([role="tooltip"])::before,
+        [role="menu"]:not(.agy-office-preview-host)::before,
+        [role="listbox"]::before {
+          content: "" !important;
+          position: absolute !important;
+          inset: 0 !important;
+          z-index: -1 !important;
+          border-radius: inherit !important;
+          pointer-events: none !important;
+          background: ${popoverBg} !important;
+          backdrop-filter: blur(${blurPx}px) saturate(145%) !important;
+          -webkit-backdrop-filter: blur(${blurPx}px) saturate(145%) !important;
+          transform: translate3d(0, 0, 0) !important;
+          will-change: transform !important;
+          backface-visibility: hidden !important;
+          animation: none !important;
+          transition: none !important;
+        }
+        /* Powertools Popovers (上下文窗口 / 会话统计 / 账号额度 / 右键菜单) */
+        .pt-popover-card,
+        [data-testid="agy-context-popup"],
+        [data-testid="agy-stats-popup"],
+        [data-testid="agy-composer-quota-popover"],
+        [data-testid="agy-subagent-popover"],
+        [data-testid="agy-composer-git-popover"],
+        [data-testid="agy-quick-popover"],
+        [data-testid="agy-account-popover"],
+        [data-testid="agy-conv-context-menu"],
+        [data-testid="agy-conv-context-submenu"],
+        [data-testid="agy-file-context-menu"] {
+          background: ${popoverBg} !important;
+          background-color: transparent !important;
+          backdrop-filter: blur(${blurPx}px) saturate(145%) !important;
+          -webkit-backdrop-filter: blur(${blurPx}px) saturate(145%) !important;
+          border: 1px solid ${rim} !important;
+          border-radius: 14px !important;
+          box-shadow: ${shadow}, inset 0 1px 0 ${innerTop}, inset 0 -1px 1px ${innerBot} !important;
+          transform: translate3d(0, 0, 0) !important;
+          backface-visibility: hidden !important;
+          animation: none !important;
+          transition: none !important;
+        }
+        [data-radix-popper-content-wrapper] > [data-side] > .bg-popover,
+        [data-radix-popper-content-wrapper] > [data-side] > .bg-background,
+        [data-radix-popper-content-wrapper] > [data-side] > .bg-card,
+        [data-radix-popper-content-wrapper] > [data-side] > .surface-opaque,
+        [data-radix-popper-content-wrapper] > [data-side] > .surface-glass {
+          background: transparent !important;
+          background-color: transparent !important;
+        }
+        .pt-popover-card .bg-card,
+        .pt-popover-card .bg-background,
+        .pt-popover-card .bg-popover {
+          background-color: ${dark ? 'rgba(255,255,255,0.045)' : 'rgba(15,23,42,0.04)'} !important;
         }
         ${readingOn && hasWp ? `
-        /* Soft Reading Glass Backdrop for AI Replies */
+        /* Soft Reading Glass Backdrop for ALL AI Replies (GPU-stabilized single-layer liquid glass) */
         [data-testid="planner-response-text"],
-        [data-testid="agent-response"] > div:has(> .prose, > .markdown-body) {
+        [data-testid="agent-response"] > div:has(> .prose, > .markdown-body),
+        [data-testid="agent-response"] [data-markdown-root]:not([data-testid="planner-response-text"] [data-markdown-root]):not([data-testid="worked-for-collapsible"] [data-markdown-root]):not([data-testid="tool-group-collapsible"] [data-markdown-root]):not(.artifact-card [data-markdown-root]):not([data-testid="step-plan"] [data-markdown-root]):not(blockquote [data-markdown-root]) {
+          display: block !important;
           background: ${readingBg} !important;
-          backdrop-filter: blur(${Math.max(10, blurPx - 8)}px) saturate(145%) !important;
-          border: 1px solid ${dark ? 'rgba(255,255,255,0.10)' : 'rgba(255,255,255,0.68)'} !important;
+          backdrop-filter: blur(${blurPx}px) saturate(145%) !important;
+          -webkit-backdrop-filter: blur(${blurPx}px) saturate(145%) !important;
+          border: 1px solid ${dark ? 'rgba(255,255,255,0.14)' : 'rgba(255,255,255,0.72)'} !important;
           border-radius: 16px !important;
           padding: 12px 16px !important;
-          box-shadow: ${dark ? '0 8px 24px rgba(0,0,0,0.22)' : '0 6px 20px rgba(15,23,42,0.06)'}, inset 0 1px 0 ${dark ? 'rgba(255,255,255,0.12)' : 'rgba(255,255,255,0.85)'} !important;
+          box-shadow: ${softShadow}, inset 0 1px 0 ${innerTop}, inset 0 -1px 1px ${innerBot} !important;
+          transform: translate3d(0, 0, 0) !important;
+          backface-visibility: hidden !important;
         }
         ` : ''}
         /* Crisp Code Blocks in Glass Mode */
-        [data-testid="planner-response-text"] pre {
+        [data-testid="planner-response-text"] pre,
+        [data-testid="agent-response"] [data-markdown-root] pre {
           background: ${dark ? 'rgba(9,13,24,0.78)' : 'rgba(248,250,255,0.82)'} !important;
           border: 1px solid ${dark ? 'rgba(255,255,255,0.1)' : 'rgba(15,23,42,0.08)'} !important;
           border-radius: 12px !important;
@@ -1303,16 +1485,98 @@ function pageInstallBeautifyRuntime(
         }
         [data-testid="agent-input-box"] { background: transparent !important; backdrop-filter: none !important; }
         .surface-composer { background: transparent !important; padding: 0 !important; border-radius: 16px !important; }
+        [data-testid="overview-panel-host-overlay"],
+        [data-testid="overview-panel-host-overlay"] *:has([data-testid="overview-panel"]),
+        div:has(> [data-testid="overview-panel"]):not([data-radix-popper-content-wrapper] *):not([data-radix-popper-content-wrapper]),
+        [data-radix-popper-content-wrapper] [data-testid="overview-panel"] {
+          background: transparent !important;
+          border: none !important;
+          outline: none !important;
+          box-shadow: none !important;
+          backdrop-filter: none !important;
+        }
         .surface-composer-card, [data-testid="user-message-bubble"], .agy-user-bubble,
-        .artifact-card, [data-testid="step-plan"], [data-testid="changed-files-card"] > div, [data-testid="changed-files-card-header"] {
+        .artifact-card, [data-testid="step-plan"], [data-testid="changed-files-card"] > div, [data-testid="changed-files-card-header"],
+        [data-testid="overview-panel"]:not([data-radix-popper-content-wrapper] [data-testid="overview-panel"]),
+        .pt-popover-card,
+        [data-testid="agy-context-popup"],
+        [data-testid="agy-stats-popup"],
+        [data-testid="agy-composer-quota-popover"],
+        [data-testid="agy-subagent-popover"],
+        [data-testid="agy-composer-git-popover"],
+        [data-testid="agy-quick-popover"],
+        [data-testid="agy-account-popover"],
+        [data-testid="agy-conv-context-menu"],
+        [data-testid="agy-conv-context-submenu"],
+        [data-testid="agy-file-context-menu"] {
           background: ${fBg} !important;
           backdrop-filter: blur(${fBlur}px) saturate(118%) !important;
+          -webkit-backdrop-filter: blur(${fBlur}px) saturate(118%) !important;
           border: 1px solid ${fBorder} !important;
           box-shadow: 0 4px 14px rgba(0, 0, 0, ${dark ? '0.26' : '0.06'}) !important;
+          animation: none !important;
+          transition: none !important;
+        }
+        [data-radix-popper-content-wrapper] {
+          animation: none !important;
+          transition: none !important;
+        }
+        [data-radix-popper-content-wrapper] > [role="menu"],
+        [data-radix-popper-content-wrapper] > [role="listbox"],
+        [data-radix-popper-content-wrapper] > [role="dialog"],
+        [data-radix-popper-content-wrapper] > [data-side]:not([role="tooltip"]) {
+          position: relative !important;
+        }
+        [data-radix-popper-content-wrapper] > [role="menu"],
+        [data-radix-popper-content-wrapper] > [role="listbox"],
+        [data-radix-popper-content-wrapper] > [role="dialog"],
+        [data-radix-popper-content-wrapper] > [data-side]:not([role="tooltip"]),
+        [role="menu"]:not(.agy-office-preview-host),
+        [role="listbox"] {
+          background: transparent !important;
+          backdrop-filter: none !important;
+          border: 1px solid ${fBorder} !important;
+          border-radius: 14px !important;
+          box-shadow: 0 4px 14px rgba(0, 0, 0, ${dark ? '0.26' : '0.06'}) !important;
+          animation: none !important;
+          transition: none !important;
+        }
+        [data-radix-popper-content-wrapper] > [role="menu"]::before,
+        [data-radix-popper-content-wrapper] > [role="listbox"]::before,
+        [data-radix-popper-content-wrapper] > [role="dialog"]::before,
+        [data-radix-popper-content-wrapper] > [data-side]:not([role="tooltip"])::before,
+        [role="menu"]:not(.agy-office-preview-host)::before,
+        [role="listbox"]::before {
+          content: "" !important;
+          position: absolute !important;
+          inset: 0 !important;
+          z-index: -1 !important;
+          border-radius: inherit !important;
+          pointer-events: none !important;
+          background: ${fBg} !important;
+          backdrop-filter: blur(${fBlur}px) saturate(118%) !important;
+          -webkit-backdrop-filter: blur(${fBlur}px) saturate(118%) !important;
+          transform: translate3d(0, 0, 0) !important;
+          will-change: transform !important;
+          backface-visibility: hidden !important;
+          animation: none !important;
+          transition: none !important;
+        }
+        [data-testid="overview-panel"]:not([data-radix-popper-content-wrapper] [data-testid="overview-panel"]) {
+          border-radius: 14px !important;
+          overflow: hidden !important;
+        }
+        [data-testid="overview-panel"] > div,
+        [data-testid="overview-panel"] > div > div {
+          background: transparent !important;
+          border: none !important;
+          box-shadow: none !important;
         }
         ${readingOn && hasWp ? `
         [data-testid="planner-response-text"],
-        [data-testid="agent-response"] > div:has(> .prose, > .markdown-body) {
+        [data-testid="agent-response"] > div:has(> .prose, > .markdown-body),
+        [data-testid="agent-response"] [data-markdown-root]:not([data-testid="planner-response-text"] [data-markdown-root]):not([data-testid="worked-for-collapsible"] [data-markdown-root]):not([data-testid="tool-group-collapsible"] [data-markdown-root]):not(.artifact-card [data-markdown-root]):not([data-testid="step-plan"] [data-markdown-root]):not(blockquote [data-markdown-root]) {
+          display: block !important;
           background: ${dark ? 'rgba(16, 22, 36, 0.82)' : 'rgba(255, 255, 255, 0.84)'} !important;
           backdrop-filter: blur(${fBlur}px) !important;
           border: 1px solid ${fBorder} !important;
