@@ -4348,3 +4348,50 @@ test('Scheme A multi-backend: OpenAI Responses API wire protocol, usage cache me
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('office preview selectors stay compatible when autoChinese translates File Viewer & breadcrumbs aria-labels', () => {
+  const fvZh = translateUiText('File Viewer', { isAttr: true });
+  const crumbsZh = translateUiText('File path breadcrumbs', { isAttr: true });
+  assert.equal(fvZh, '文件查看器');
+  assert.equal(crumbsZh, '文件路径导航');
+
+  const injPath = new URL('./injector.mjs', import.meta.url);
+  const injSrc = readFileSync(injPath, 'utf8');
+
+  // syncOfficePreviews must match both English and autoChinese-translated File Viewer aria-label
+  assert.match(
+    injSrc,
+    /\[role="region"\]\[aria-label="File Viewer"\],\s*\[role="region"\]\[aria-label="文件查看器"\]/,
+    'syncOfficePreviews must match translated File Viewer region',
+  );
+  // resolveViewerFileUri must match both English and autoChinese-translated breadcrumbs nav + generic nav [data-uri] fallback
+  assert.match(
+    injSrc,
+    /nav\[aria-label="File path breadcrumbs"\] \[data-uri\],\s*nav\[aria-label="文件路径导航"\] \[data-uri\]/,
+    'resolveViewerFileUri must match translated breadcrumbs nav',
+  );
+  assert.match(
+    injSrc,
+    /fv\?\.querySelectorAll\?\.\('nav \[data-uri\]'\)/,
+    'resolveViewerFileUri should fall back to generic nav [data-uri]',
+  );
+
+  // Guardrail: every exact [aria-label="..."] selector in injector.mjs whose English label is translated by i18n_dict
+  // must also include its translated Chinese label on the same line so autoChinese cannot silently break DOM queries.
+  const lines = injSrc.split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const re = /\[aria-label="([^"]+)"\]/g;
+    let m;
+    while ((m = re.exec(line))) {
+      const label = m[1];
+      const translated = translateUiText(label, { isAttr: true });
+      if (translated && translated !== label) {
+        assert.ok(
+          line.includes(`[aria-label="${translated}"]`),
+          `injector.mjs:${i + 1} queries [aria-label="${label}"] without also matching autoChinese translation [aria-label="${translated}"]`,
+        );
+      }
+    }
+  }
+});

@@ -4,7 +4,7 @@
     "server.mjs"
   ],
   "display_name": "AGY Beautify",
-  "description": "v2.3.0 模块化全能套件：14 项功能自由 DIY（三引擎外部子代理 DSH / Codex CLI / OpenAI 兼容 API、飞书远程指令前台可见投递与完整对话长截图 /shot full、Issue #12 DeepSeek 原生模型与会话开关强隔离、Antigravity 2.37+ 深度全量汉化、醒目顶部检查更新按钮）、赛博霓虹夜城壁纸与字体包、纯解码输出速度统计、插件冲突检测、实时思维链、三端免 TUN 与 CLI 代理、侧边栏 Office 预览、防重自动压缩、星尘滑条与右键定位。",
+  "description": "v2.3.1 模块化全能套件：修复中文模式下右侧栏 Word / Excel / PPT 文档预览失效问题；14 项功能自由 DIY（三引擎外部子代理 DSH / Codex CLI / OpenAI 兼容 API、飞书远程指令前台可见投递与完整对话长截图 /shot full、Antigravity 2.37+ 深度全量汉化、醒目顶部检查更新按钮）、赛博霓虹夜城壁纸与字体包、纯解码输出速度统计、插件冲突检测、实时思维链、三端免 TUN 与 CLI 代理、侧边栏 Office 预览、防重自动压缩、星尘滑条与右键定位。",
   "has_web_ui": true,
   "restart_policy": "always",
   "ui_config": {

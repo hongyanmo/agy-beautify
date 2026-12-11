@@ -8,7 +8,7 @@
   </p>
   <p>
     <img src="https://img.shields.io/badge/Antigravity-2.0%2B-6366f1?style=flat-square" alt="Antigravity 2.0+" />
-    <img src="https://img.shields.io/badge/Version-2.3.0-10b981?style=flat-square" alt="Version 2.3.0" />
+    <img src="https://img.shields.io/badge/Version-2.3.1-10b981?style=flat-square" alt="Version 2.3.1" />
     <img src="https://img.shields.io/badge/Platform-Win%20%7C%20macOS%20%7C%20Linux-0ea5e9?style=flat-square" alt="Windows | macOS | Linux" />
     <img src="https://img.shields.io/badge/Dependencies-Zero-38bdf8?style=flat-square" alt="Zero Dependencies" />
     <img src="https://img.shields.io/badge/License-MIT-f59e0b?style=flat-square" alt="MIT License" />
@@ -17,7 +17,14 @@
 
 ---
 
-**AGY Beautify v2.3.0** 是一款专为 **Google Antigravity 2.0** 打造的纯原生、零侵入模块化美化与效率套件：支持 **Windows / macOS / Linux** 全平台，零第三方依赖，不修改客户端 `app.asar` 与任何程序文件，**零封号风险**；全部 **14 项功能**均可按需自由勾选 DIY，关闭即零残留，卸载一键还原。
+**AGY Beautify v2.3.1** 是一款专为 **Google Antigravity 2.0** 打造的纯原生、零侵入模块化美化与效率套件：支持 **Windows / macOS / Linux** 全平台，零第三方依赖，不修改客户端 `app.asar` 与任何程序文件，**零封号风险**；全部 **14 项功能**均可按需自由勾选 DIY，关闭即零残留，卸载一键还原。
+
+## v2.3.1 热修复（修复右侧栏 Word / Excel / PPT 文档预览在中文模式下失效）
+
+- **📄 修复侧边栏 Office 文档预览（Word / Excel / PowerPoint / CSV）无法挂载**：
+  - 修复 v2.3.0 深度汉化将右侧文件查看器 `aria-label="File Viewer"` 翻译为 `"文件查看器"`、将面包屑 `aria-label="File path breadcrumbs"` 翻译为 `"文件路径导航"` 后，导致 `syncOfficePreviews()` 与 `resolveViewerFileUri()` 选择器匹配失败、点击 `.docx` / `.xlsx` 等文档时无法在右侧打开原生预览的问题；
+  - 现已同时兼容中英文 `aria-label`，并新增基于 `origAttrMap` / `nav [data-uri]` / `[role="region"]` 与中文下载按钮前缀的多级兜底解析；
+  - 新增 `i18n` 与 DOM 选择器防回归单测护栏，防止后续新增翻译词条再次误伤任何 `[aria-label]` 选择器。
 
 ## v2.3.0 重磅升级（三引擎多后端外部子代理 + 飞书长图/可见投递 + 全量深度汉化）
 

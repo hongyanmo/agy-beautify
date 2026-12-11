@@ -8,7 +8,7 @@
   </p>
   <p>
     <img src="https://img.shields.io/badge/Antigravity-2.0%2B-6366f1?style=flat-square" alt="Antigravity 2.0+" />
-    <img src="https://img.shields.io/badge/Version-2.3.0-10b981?style=flat-square" alt="Version 2.3.0" />
+    <img src="https://img.shields.io/badge/Version-2.3.1-10b981?style=flat-square" alt="Version 2.3.1" />
     <img src="https://img.shields.io/badge/Platform-Win%20%7C%20macOS%20%7C%20Linux-0ea5e9?style=flat-square" alt="Windows | macOS | Linux" />
     <img src="https://img.shields.io/badge/Dependencies-Zero-38bdf8?style=flat-square" alt="Zero Dependencies" />
     <img src="https://img.shields.io/badge/License-MIT-f59e0b?style=flat-square" alt="MIT License" />
@@ -17,7 +17,14 @@
 
 ---
 
-**AGY Beautify v2.3.0** is a zero-dependency, non-invasive, fully modular native plugin for **Google Antigravity 2.0** across **Windows, macOS, and Linux**. It never patches `app.asar` or client binaries, carries zero account-ban risk, and lets you enable or disable every single one of its **14 modules** with zero CSS/event residue.
+**AGY Beautify v2.3.1** is a zero-dependency, non-invasive, fully modular native plugin for **Google Antigravity 2.0** across **Windows, macOS, and Linux**. It never patches `app.asar` or client binaries, carries zero account-ban risk, and lets you enable or disable every single one of its **14 modules** with zero CSS/event residue.
+
+## What's New in v2.3.1 (Hotfix: Side-Panel Word / Excel / PPT Preview under Auto-Chinese)
+
+- **📄 Fixed Side-Panel Office Preview (Word / Excel / PowerPoint / CSV) Not Opening**:
+  - Fixed a v2.3.0 regression where Auto-Chinese localization translated `aria-label="File Viewer"` to `"文件查看器"` and `aria-label="File path breadcrumbs"` to `"文件路径导航"` right before `syncOfficePreviews()` ran, causing `.docx` / `.xlsx` / `.pptx` / `.csv` files in the right-hand File Viewer to be silently skipped;
+  - Updated `syncOfficePreviews()` and `resolveViewerFileUri()` to match both English and translated Chinese `aria-label`s, with resilient fallbacks via `origAttrMap`, generic `nav [data-uri]`, `[role="region"]`, and localized download button prefixes;
+  - Added an automated regression guardrail test scanning all exact `[aria-label="..."]` selectors in `injector.mjs` against `i18n_dict.mjs` so future localization additions cannot silently break DOM hooks.
 
 ## What's New in v2.3.0 (3-Engine Multi-Backend Subagent + Visible IM Delivery & Full-Chat Screenshots + Deep i18n)
 

@@ -7385,11 +7385,19 @@ function pageInstallBeautifyRuntime(
 
   const resolveViewerFileUri = (fv, noPreview) => {
     try {
-      const crumbs = fv?.querySelectorAll?.('nav[aria-label="File path breadcrumbs"] [data-uri]');
+      let crumbs = fv?.querySelectorAll?.('nav[aria-label="File path breadcrumbs"] [data-uri], nav[aria-label="文件路径导航"] [data-uri]');
+      if (!crumbs || crumbs.length === 0) {
+        crumbs = fv?.querySelectorAll?.('nav [data-uri]');
+      }
       if (crumbs && crumbs.length > 0) {
         const lastUri = crumbs[crumbs.length - 1].getAttribute('data-uri');
         if (lastUri) return lastUri;
       }
+    } catch {}
+    try {
+      const directUri = noPreview?.closest?.('[data-uri]')?.getAttribute?.('data-uri')
+        || noPreview?.querySelector?.('[data-uri]')?.getAttribute?.('data-uri');
+      if (directUri) return directUri;
     } catch {}
     try {
       const tabParam = new URLSearchParams(location.search).get('tab') || '';
@@ -7397,13 +7405,13 @@ function pageInstallBeautifyRuntime(
     } catch {}
     try {
       const dlText = noPreview?.querySelector?.('button, a')?.textContent?.trim() || '';
-      const rawName = dlText.replace(/^Download\s+/i, '').trim();
+      const rawName = dlText.replace(/^(?:Download|下载)\s+/i, '').trim();
       let decodedName = rawName;
       try { decodedName = decodeURIComponent(rawName); } catch {}
       if (decodedName) {
         for (const tabEl of document.querySelectorAll('[data-tab-id^="file__"]')) {
           const tid = tabEl.getAttribute('data-tab-id') || '';
-          const tTitle = tabEl.getAttribute('title') || '';
+          const tTitle = tabEl.getAttribute('title') || origAttrMap.get(tabEl)?.title || '';
           let decTid = tid;
           try { decTid = decodeURIComponent(tid); } catch {}
           if (tTitle === decodedName || decTid.endsWith('/' + decodedName) || decTid.endsWith('\\' + decodedName)) {
@@ -7990,7 +7998,22 @@ function pageInstallBeautifyRuntime(
     const darkSig = isDarkTheme() ? 'dark' : 'light';
 
     for (const noPreview of document.querySelectorAll('[data-testid="binary-file-no-preview"]')) {
-      const fv = noPreview.closest('[role="region"][aria-label="File Viewer"]');
+      let fv = noPreview.closest('[role="region"][aria-label="File Viewer"], [role="region"][aria-label="文件查看器"]');
+      if (!fv) {
+        let cur = noPreview.parentElement;
+        while (cur && cur !== document.body) {
+          if (cur.getAttribute?.('role') === 'region') {
+            const origLabel = origAttrMap.get(cur)?.['aria-label'];
+            if (origLabel === 'File Viewer' || cur.querySelector?.('nav [data-uri]')) {
+              fv = cur;
+              break;
+            }
+            if (!fv) fv = cur;
+          }
+          cur = cur.parentElement;
+        }
+      }
+      if (!fv) fv = noPreview.parentElement;
       if (!fv) continue;
       const uri = resolveViewerFileUri(fv, noPreview);
       if (!uri) continue;
