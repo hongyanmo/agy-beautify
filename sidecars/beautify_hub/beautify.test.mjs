@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { deflateRawSync } from 'node:zlib';
-import { detectOfficialAntigravityVersion, readPackageVersionFromAsar, scanPluginConflicts } from './conflict_detector.mjs';
+import { detectOfficialAntigravityVersion, readPackageVersionFromAsar, scanPluginConflicts, TESTED_OFFICIAL_VERSION } from './conflict_detector.mjs';
 import {
   AUTO_FINALIZE_PROMPT,
   bridgeHttpRequest,
@@ -18,6 +18,7 @@ import {
   buildUnifiedModelCatalog,
   capPermissionMode,
   claimDraftOverrideForConversation,
+  compareConversationBenchmarks,
   computeCacheHitPct,
   computePromptTokens,
   computeTimeoutPlan,
@@ -69,10 +70,15 @@ import {
   FeishuFragmentAssembler,
 } from './im_bridge.mjs';
 import {
+  createComposerOriginResolver,
+  discoverHostAntigravityCdpPorts,
   discoverLinuxProcCdpHints,
   evaluateAutoCompactGuard,
   inspectQueuedItemIsCompact,
   isForeignThemeStyle,
+  parseLsofListeningPorts,
+  parseWindowsListeningPortsForPids,
+  parseWindowsTasklistPids,
   resolveDevToolsPortCandidates,
   resolveDevToolsPortFile,
 } from './injector.mjs';
@@ -1748,8 +1754,8 @@ test('Issue #6 regression: live DOM style probe ignores Antigravity native home-
     assert.equal(det.status, 'verified');
     assert.equal(det.changedSinceLastRun, false);
 
-    // Genuine future Antigravity release 2.38.0 after 2.37.0 SHOULD flag updated
-    const pkgBytesNew = Buffer.from(JSON.stringify({ name: 'antigravity', version: '2.38.0' }), 'utf8');
+    // Genuine future Antigravity release 2.41.0 after 2.40.0 SHOULD flag updated
+    const pkgBytesNew = Buffer.from(JSON.stringify({ name: 'antigravity', version: '2.41.0' }), 'utf8');
     const metaBytesNew = Buffer.from(JSON.stringify({ files: { 'package.json': { size: pkgBytesNew.length, offset: '0' } } }), 'utf8');
     const padNew = (4 - (metaBytesNew.length % 4)) % 4;
     const innerNew = 4 + metaBytesNew.length + padNew;
@@ -1762,10 +1768,10 @@ test('Issue #6 regression: live DOM style probe ignores Antigravity native home-
 
     const detNew = detectOfficialAntigravityVersion({
       antigravityInstallDir: installDir,
-      lastSeenVersion: '2.37.0',
+      lastSeenVersion: '2.40.0',
       liveDomSignals: { domHealth: { missingAnchors: [] } },
     });
-    assert.equal(detNew.installedVersion, '2.38.0');
+    assert.equal(detNew.installedVersion, '2.41.0');
     assert.equal(detNew.status, 'updated');
     assert.equal(detNew.changedSinceLastRun, true);
     assert.equal(detNew.newerThanTested, true);
@@ -2641,10 +2647,19 @@ test('External CLI Subagent v4: proactive 4-scenario trigger hook, lazy call_mcp
     assert.equal(monB.timeline.length, 2); // Enriched DSH job replaced raw SQLite dsh_run duplicate + 1 main read
     assert.match(monB.timeline.find(x => x.actor === 'main->dsh')?.internalToolsSummary || '', /read_file×2/);
 
-    // 5. Sidecar UI renders attribution card cleanly (without local-only A/B comparator)
+    const cmp = compareConversationBenchmarks({ convA: monA, convB: monB });
+    assert.equal(cmp.delta.mainTokensSaved, 72_000);
+    assert.equal(cmp.delta.mainTokensSavedPct, 60);
+    assert.equal(cmp.delta.mainOutputSaved, 6_000);
+    assert.equal(cmp.delta.requestsSaved, 5);
+    assert.equal(cmp.delta.directToolsSaved, 12);
+    assert.match(cmp.markdown, /A\/B 对比报告/);
+    assert.match(cmp.markdown, /省 72\.0K/);
+
+    // 5. Sidecar UI renders attribution card & timeline cleanly
     const html = createSidebarHtml();
     assert.ok(html.includes('id="dshAttrCard"'));
-    assert.ok(!html.includes('id="dshAbCard"'));
+    assert.ok(html.includes('id="btnCopyTaskMonitor"'));
     assert.ok(html.includes('id="dshAttrTimeline"'));
     assert.doesNotThrow(() => new Function(createSidebarScript()));
   } finally {
@@ -2707,12 +2722,21 @@ test('External CLI Subagent v4.1: scope/step discipline guardrails, soft-timeout
     assert.match(sys, /NEVER full-read those same files again/);
     assert.match(sys, /STOP calling tools; synthesize final answer/);
     assert.match(freshPrompt, /Self-Verifying Compact Return/);
+
+    // 5. A/B comparator includes end-to-end active time delta alongside token & cost savings
+    const cmp = compareConversationBenchmarks({
+      convA: buildTaskMonitorSnapshot({ mainAttr: { conversationId: 'a', totalTokens: 1_000_000, costUsd: 1.2, activeSec: 460 } }),
+      convB: buildTaskMonitorSnapshot({ mainAttr: { conversationId: 'b', totalTokens: 320_000, costUsd: 0.36, activeSec: 230 } }),
+    });
+    assert.equal(cmp.delta.activeSecSaved, 230);
+    assert.equal(cmp.delta.activeSecSavedPct, 50);
+    assert.match(cmp.markdown, /端到端活跃用时/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
 });
 
-test('External CLI Subagent v4.3: 140s safe sync-wait cap, true async 2-way fan-out, permission-aware coding guard & anti-false-positive verification', () => {
+test('External CLI Subagent v4.3: 140s safe sync-wait cap, true async 2-way fan-out, permission-aware coding guard, anti-false-positive verification & A/B badge counts', () => {
   const root = mkdtempSync(join(tmpdir(), 'agy-dsh-v43-'));
   try {
     // 1. Safe sync-wait cap stays strictly below Antigravity host 180s MCP timeout
@@ -2760,6 +2784,10 @@ test('External CLI Subagent v4.3: 140s safe sync-wait cap, true async 2-way fan-
     const hOff = processExtSubagentHook({ hookEventName: 'PreInvocation', conversationId: 'conv-v43', cwd: root }, { statePath });
     const sysOff = hOff.injectSteps?.[0]?.systemMessage?.systemMessage || '';
     assert.match(sysOff, /External Subagent OFF/);
+
+    // 5. Manager exposes per-conversation non-ping DSH job counts for accurate A/B dropdown badges
+    const mgr = createExtSubagentManager({ configDir: root });
+    assert.deepEqual(mgr.getConvJobCounts(), {});
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -4393,5 +4421,88 @@ test('office preview selectors stay compatible when autoChinese translates File 
         );
       }
     }
+  }
+});
+
+test('CDP port discovery recovers live Antigravity ports even if DevToolsActivePort was deleted', async () => {
+  const tlSample = [
+    '"Antigravity.exe","25280","Console","1","120,000 K"',
+    '"Antigravity.exe","26768","Console","1","45,000 K"',
+  ].join('\r\n');
+  const pids = parseWindowsTasklistPids(tlSample);
+  assert.deepEqual([...pids], ['25280', '26768']);
+
+  const nsSample = [
+    '  TCP    127.0.0.1:51556        0.0.0.0:0              LISTENING       25280',
+    '  TCP    127.0.0.1:14572        0.0.0.0:0              LISTENING       26768',
+    '  TCP    127.0.0.1:8080         0.0.0.0:0              LISTENING       99999',
+    '  TCP    [::1]:52222            [::]:0                 LISTENING       25280',
+  ].join('\r\n');
+  assert.deepEqual(parseWindowsListeningPortsForPids(nsSample, new Set(['25280'])), ['51556', '52222']);
+
+  const lsofSample = [
+    'Antigravi 101 user 44u IPv4 0x123 0t0 TCP 127.0.0.1:53123 (LISTEN)',
+    'Antigravi 101 user 45u IPv6 0x124 0t0 TCP [::1]:53124 (LISTEN)',
+  ].join('\n');
+  assert.deepEqual(parseLsofListeningPorts(lsofSample), ['53123', '53124']);
+
+  const winPorts = await discoverHostAntigravityCdpPorts({
+    platform: 'win32',
+    excludePids: new Set(['26768']),
+    execFileImpl: async cmd => {
+      if (cmd === 'tasklist') return { stdout: tlSample };
+      if (cmd === 'netstat') return { stdout: nsSample };
+      throw new Error('unexpected cmd ' + cmd);
+    },
+  });
+  assert.deepEqual(winPorts, ['51556', '52222']);
+
+  const macPorts = await discoverHostAntigravityCdpPorts({
+    platform: 'darwin',
+    execFileImpl: async () => ({ stdout: lsofSample }),
+  });
+  assert.deepEqual(macPorts, ['53123', '53124']);
+});
+
+test('Antigravity v2.40.0 compatibility: official version target, HTTP+HTTPS hub origins, data-selected CSS, model effort tiers & i18n coverage', async () => {
+  assert.equal(TESTED_OFFICIAL_VERSION, '2.40.0');
+  const injSrc = readFileSync(new URL('./injector.mjs', import.meta.url), 'utf8');
+  assert.match(injSrc, /\[data-testid="conversation-row-sidebar"\]\[data-selected="true"\]/);
+  assert.match(injSrc, /MODEL_ID_TIER_RE/);
+  assert.match(injSrc, /hasExplicitCdpSource/);
+  assert.equal(translateUiText('Virtual File Viewer', { isAttr: true }), '虚拟文件查看器');
+  assert.equal(translateUiText('Covered by Banked Resets'), '由储备重置额度覆盖');
+
+  // Verify createComposerOriginResolver accepts both v2.40.0 http://127.0.0.1:<httpPort> and legacy https://127.0.0.1:<httpsPort>
+  const root = mkdtempSync(join(tmpdir(), 'agy-origin-test-'));
+  const srv = http.createServer((req, res) => {
+    if (req.url === '/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary' && req.headers['x-codeium-csrf-token'] === 'tok-240') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end('{}');
+      return;
+    }
+    res.writeHead(403).end();
+  });
+  await new Promise(r => srv.listen(0, '127.0.0.1', r));
+  try {
+    const httpPort = srv.address().port;
+    const httpsPort = httpPort === 65535 ? httpPort - 1 : httpPort + 1;
+    mkdirSync(join(root, 'daemon'), { recursive: true });
+    writeFileSync(join(root, 'daemon', `hub_${httpPort}.json`), JSON.stringify({
+      pid: 12345,
+      httpPort,
+      httpsPort,
+      lsVersion: '2.40.0',
+      csrfToken: 'tok-240',
+    }), 'utf8');
+    const resolveOrigins = createComposerOriginResolver([root], {
+      ANTIGRAVITY_LS_ADDRESS: `127.0.0.1:${httpPort}`,
+      ANTIGRAVITY_CSRF_TOKEN: 'tok-240',
+    });
+    const origins = await resolveOrigins();
+    assert.deepEqual(origins, [`http://127.0.0.1:${httpPort}`, `https://127.0.0.1:${httpsPort}`]);
+  } finally {
+    await new Promise(r => srv.close(() => r()));
+    rmSync(root, { recursive: true, force: true });
   }
 });

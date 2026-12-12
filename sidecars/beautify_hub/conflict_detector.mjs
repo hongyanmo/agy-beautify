@@ -4,7 +4,7 @@ import { basename, dirname, extname, join, relative } from 'node:path';
 import { resolveAntigravityExecutable } from './proxy_bridge.mjs';
 import { MODULES_CATALOG } from './settings.mjs';
 
-export const TESTED_OFFICIAL_VERSION = '2.37.0';
+export const TESTED_OFFICIAL_VERSION = '2.40.0';
 const TESTED_ELECTRON_VERSION = '44.9.1';
 
 export function readPackageVersionFromAsar(asarPath) {

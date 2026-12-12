@@ -1,13 +1,80 @@
+import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { promisify } from 'node:util';
 import { ZH_ATTR_PATTERNS, ZH_EXACT, ZH_PATTERNS } from './i18n_dict.mjs';
 import { ensureLoopbackNoProxy, loopbackFetch } from './loopback_fetch.mjs';
 
+const execFileAsync = promisify(execFile);
 const INSTANCE_TS = Date.now();
 const INTERVAL_MS = 1500;
 const BINDING_NAME = '__agyBeautifyInvoke';
+
+export function parseWindowsTasklistPids(stdout = '') {
+  const pids = new Set();
+  for (const line of String(stdout || '').split(/\r?\n/)) {
+    const m = /^"[^"]+","(\d+)"/.exec(line.trim());
+    if (m) pids.add(m[1]);
+  }
+  return pids;
+}
+
+export function parseWindowsListeningPortsForPids(netstatStdout = '', pids = new Set()) {
+  const pidSet = pids instanceof Set ? pids : new Set((Array.isArray(pids) ? pids : []).map(String));
+  const ports = [];
+  const seen = new Set();
+  for (const line of String(netstatStdout || '').split(/\r?\n/)) {
+    const m = /^\s*TCP\s+(?:127\.0\.0\.1|\[::1\]):(\d+)\s+\S+\s+LISTENING\s+(\d+)\s*$/i.exec(line);
+    if (!m) continue;
+    const port = m[1];
+    const pid = m[2];
+    const n = Number.parseInt(port, 10);
+    if (!pidSet.has(pid) || !Number.isInteger(n) || n < 1024 || n > 65535 || seen.has(port)) continue;
+    seen.add(port);
+    ports.push(port);
+  }
+  return ports;
+}
+
+export function parseLsofListeningPorts(lsofStdout = '') {
+  const ports = [];
+  const seen = new Set();
+  for (const line of String(lsofStdout || '').split(/\r?\n/)) {
+    const m = /(?:127\.0\.0\.1|\[::1\]|localhost|\*):(\d+)\s+\(LISTEN\)/i.exec(line);
+    if (!m) continue;
+    const port = m[1];
+    const n = Number.parseInt(port, 10);
+    if (!Number.isInteger(n) || n < 1024 || n > 65535 || seen.has(port)) continue;
+    seen.add(port);
+    ports.push(port);
+  }
+  return ports;
+}
+
+export async function discoverHostAntigravityCdpPorts({
+  platform = process.platform,
+  execFileImpl = execFileAsync,
+  excludePids = new Set([String(process.pid)]),
+} = {}) {
+  try {
+    if (platform === 'win32') {
+      const [{ stdout: tlOut }, { stdout: nsOut }] = await Promise.all([
+        execFileImpl('tasklist', ['/FI', 'IMAGENAME eq Antigravity.exe', '/FO', 'CSV', '/NH'], { timeout: 2500, windowsHide: true }),
+        execFileImpl('netstat', ['-ano', '-p', 'tcp'], { timeout: 2500, windowsHide: true }),
+      ]);
+      const pids = parseWindowsTasklistPids(tlOut);
+      for (const ex of excludePids) pids.delete(String(ex));
+      return parseWindowsListeningPortsForPids(nsOut, pids);
+    }
+    if (platform === 'darwin') {
+      const { stdout } = await execFileImpl('lsof', ['-nP', '-iTCP', '-sTCP:LISTEN', '-a', '-c', 'Antigravity'], { timeout: 2500 });
+      return parseLsofListeningPorts(stdout);
+    }
+  } catch {}
+  return [];
+}
 
 export function discoverLinuxProcCdpHints({ procDir = '/proc' } = {}) {
   const userDataDirs = [];
@@ -104,6 +171,9 @@ export function resolveDevToolsPortCandidates({
       pushFile(join(env.ANTIGRAVITY_EXECUTABLE_DATA_DIR, 'DevToolsActivePort'));
     }
   }
+  if (env.AGY_BROWSER_ACTIVE_PORT_FILE) {
+    pushFile(env.AGY_BROWSER_ACTIVE_PORT_FILE);
+  }
 
   const existing = rawFiles
     .filter(p => {
@@ -142,12 +212,18 @@ export function createComposerOriginResolver(productRoots = [], env = process.en
       } catch {
         continue;
       }
-      if (hub?.httpPort !== +match[2] || !Number.isInteger(hub.httpsPort) || hub.httpsPort < 1 || hub.httpsPort > 65535) continue;
-      const origin = new URL('https://127.0.0.1:' + hub.httpsPort).origin;
-      if (!session || session.address !== address || session.token !== token || session.origin !== origin || session.pid !== hub.pid) {
-        session = { address, token, origin, pid: hub.pid, verified: false, retryAt: 0, delay: 3000 };
+      if (hub?.httpPort !== +match[2]) continue;
+      // Antigravity v2.40.0+ serves the main hub page over http://127.0.0.1:<httpPort>,
+      // while v2.39.0 and earlier served it over https://127.0.0.1:<httpsPort>. Accept both!
+      const origins = [new URL('http://127.0.0.1:' + hub.httpPort).origin];
+      if (Number.isInteger(hub.httpsPort) && hub.httpsPort >= 1 && hub.httpsPort <= 65535) {
+        origins.push(new URL('https://127.0.0.1:' + hub.httpsPort).origin);
       }
-      if (session.verified) return origin;
+      const sig = origins.join('|');
+      if (!session || session.address !== address || session.token !== token || session.sig !== sig || session.pid !== hub.pid) {
+        session = { address, token, origins, sig, pid: hub.pid, verified: false, retryAt: 0, delay: 3000 };
+      }
+      if (session.verified) return session.origins;
       if (now() < session.retryAt) return null;
       try {
         const res = await loopbackFetch(`http://${match[1]}:${match[2]}/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary`, {
@@ -160,7 +236,7 @@ export function createComposerOriginResolver(productRoots = [], env = process.en
         await res.body?.cancel();
         if (res.ok) {
           session.verified = true;
-          return origin;
+          return session.origins;
         }
       } catch {}
       session.retryAt = now() + session.delay;
@@ -1000,6 +1076,7 @@ function pageInstallBeautifyRuntime(
           --syntax-variable: #fcd34d !important;
           --syntax-default-fg: #e2e8f0 !important;
         }
+        [data-testid="conversation-row-sidebar"][data-selected="true"],
         [data-testid="conversation-row-sidebar"][aria-current="page"],
         [data-testid="conversation-row-sidebar"].bg-sidebar-secondary {
           background: rgba(96, 165, 250, 0.18) !important;
@@ -1080,6 +1157,7 @@ function pageInstallBeautifyRuntime(
           background-color: rgba(255, 255, 255, 0.94) !important;
           border-color: rgba(15, 23, 42, 0.12) !important;
         }
+        [data-testid="conversation-row-sidebar"][data-selected="true"],
         [data-testid="conversation-row-sidebar"][aria-current="page"],
         [data-testid="conversation-row-sidebar"].bg-sidebar-secondary {
           background: rgba(37, 99, 235, 0.13) !important;
@@ -1202,6 +1280,7 @@ function pageInstallBeautifyRuntime(
           box-shadow: ${dark ? 'inset 0 1px 0 rgba(255,255,255,0.14)' : '0 2px 8px rgba(15,23,42,0.05), inset 0 1px 0 rgba(255,255,255,0.92)'} !important;
           backdrop-filter: blur(12px) saturate(160%) !important;
         }
+        [data-testid="conversation-row-sidebar"][data-selected="true"],
         [data-testid="conversation-row-sidebar"][data-active="true"],
         [data-testid="conversation-row-sidebar"][aria-current="page"],
         [data-testid="conversation-row-sidebar"].bg-onyx-selected {
@@ -1512,6 +1591,7 @@ function pageInstallBeautifyRuntime(
           border-radius: 6px !important;
           box-shadow: 0 0 12px rgba(0, 245, 255, 0.12), inset 0 1px 0 rgba(0, 245, 255, 0.25) !important;
         }
+        [data-testid="conversation-row-sidebar"][data-selected="true"],
         [data-testid="conversation-row-sidebar"][data-active="true"],
         [data-testid="conversation-row-sidebar"][aria-current="page"],
         [data-testid="conversation-row-sidebar"].bg-onyx-selected,
@@ -1646,6 +1726,7 @@ function pageInstallBeautifyRuntime(
           border-radius: 16px !important;
           box-shadow: 0 3px 10px rgba(62, 74, 50, 0.06) !important;
         }
+        [data-testid="conversation-row-sidebar"][data-selected="true"],
         [data-testid="conversation-row-sidebar"][data-active="true"],
         [data-testid="conversation-row-sidebar"][aria-current="page"],
         [data-testid="conversation-row-sidebar"].bg-onyx-selected,
@@ -1788,6 +1869,7 @@ function pageInstallBeautifyRuntime(
         [data-testid="conversation-row-sidebar"] * {
           border-radius: 0px !important;
         }
+        [data-testid="conversation-row-sidebar"][data-selected="true"],
         [data-testid="conversation-row-sidebar"][data-active="true"],
         [data-testid="conversation-row-sidebar"][aria-current="page"],
         [data-testid="conversation-row-sidebar"].bg-onyx-selected,
@@ -1797,6 +1879,7 @@ function pageInstallBeautifyRuntime(
           font-weight: 700 !important;
           box-shadow: 3px 3px 0 #071d07 !important;
         }
+        [data-testid="conversation-row-sidebar"][data-selected="true"] *,
         [data-testid="conversation-row-sidebar"][data-active="true"] *,
         [data-testid="conversation-row-sidebar"][aria-current="page"] * {
           color: #0f380f !important;
@@ -2021,11 +2104,14 @@ function pageInstallBeautifyRuntime(
   // ---------------- Module 1: Gemini Starlight Liquid Glass Model & Effort Picker ----------------
   const TIER_ORDER = ['off', 'minimal', 'low', 'medium', 'high', 'extra', 'extra high', 'xhigh', 'max', 'ultra'];
   const TIER_RE = /^(.*?)\s*\((off|minimal|low|medium|high|extra\s+high|extra|xhigh|max|ultra)(?:\s+thinking)?\)$/i;
+  const BARE_TIER_RE = /^(.*?)\s+(off|minimal|low|medium|high|extra\s+high|extra|xhigh|max|ultra)\s*$/i;
+  const MODEL_ID_TIER_RE = /-(off|minimal|low|medium|high|xhigh|max|ultra)$/i;
 
   const formatTierDisplay = tier => {
     const k = String(tier || '').toLowerCase().trim();
     if (k === 'xhigh' || k === 'extra' || k === 'extra high') return 'XHigh';
-    if (k === 'max' || k === 'ultra') return 'Ultra';
+    if (k === 'max') return 'Max';
+    if (k === 'ultra') return 'Ultra';
     if (k === 'high') return 'High';
     if (k === 'medium') return 'Medium';
     if (k === 'low') return 'Low';
@@ -2097,9 +2183,13 @@ function pageInstallBeautifyRuntime(
       const famMap = new Map();
       for (const [label, opt] of byLabel) {
         if (skipOrchestrator && isOrch(opt)) continue;
-        const m = TIER_RE.exec(label);
-        const famName = m ? m[1].trim() : label;
-        const tier = m ? m[2].trim() : null;
+        const mParen = TIER_RE.exec(label);
+        const mId = MODEL_ID_TIER_RE.exec(String(opt?.modelId || ''));
+        const mBare = !mParen ? BARE_TIER_RE.exec(label) : null;
+        const famName = mParen
+          ? mParen[1].trim()
+          : (mBare && (mId || byLabel.has(`${mBare[1].trim()} (High)`) || byLabel.has(`${mBare[1].trim()} (Medium)`)) ? mBare[1].trim() : (mBare && mId ? mBare[1].trim() : label));
+        const tier = mParen ? mParen[2].trim() : (mId ? mId[1].trim() : (mBare ? mBare[2].trim() : null));
         if (!famMap.has(famName)) famMap.set(famName, { name: famName, tiers: [] });
         famMap.get(famName).tiers.push({ label, tier, opt });
       }
@@ -2970,7 +3060,7 @@ function pageInstallBeautifyRuntime(
       if (!hasActiveBackgroundWork) {
         // Active conversation row in sidebar retains status-loading-spinner while subagents / background tasks run
         const activeRow = document.querySelector(
-          '[data-testid="conversation-row-sidebar"][data-active="true"], [data-testid="conversation-row-sidebar"][aria-current="page"], [data-testid="conversation-row-sidebar"].bg-onyx-selected',
+          '[data-testid="conversation-row-sidebar"][data-selected="true"], [data-testid="conversation-row-sidebar"][data-active="true"], [data-testid="conversation-row-sidebar"][aria-current="page"], [data-testid="conversation-row-sidebar"].bg-onyx-selected',
         );
         const rowSpinner = activeRow?.querySelector?.('[data-testid="status-loading-spinner"]');
         if (rowSpinner && isVisibleEl(rowSpinner)) {
@@ -9375,20 +9465,24 @@ function pageInstallBeautifyRuntime(
     invokeSidecar({ action: 'reportLiveDomSignals', signals: probeLiveDomConflicts() });
   }, 1800);
 
+  const safeSync = fn => {
+    try { fn(); } catch {}
+  };
+
   const syncTimer = setInterval(() => {
     if (disposed || isFreshHold()) return;
-    if (settings.autoChinese !== false) runLocalization(document.body);
-    syncContextCapsule();
-    syncDshSubagentPill();
-    syncMonitorNav();
-    syncSidebarDock();
-    syncOfficePreviews();
-    syncLiveThoughtChain();
-    checkImApprovalTick();
-    pollOfficePreviewChanges();
-    syncTitleBarOverlay(false);
+    if (settings.autoChinese !== false) safeSync(() => runLocalization(document.body));
+    safeSync(syncContextCapsule);
+    safeSync(syncDshSubagentPill);
+    safeSync(syncMonitorNav);
+    safeSync(syncSidebarDock);
+    safeSync(syncOfficePreviews);
+    safeSync(syncLiveThoughtChain);
+    safeSync(checkImApprovalTick);
+    safeSync(pollOfficePreviewChanges);
+    safeSync(() => syncTitleBarOverlay(false));
     if (settings.appearanceEnabled !== false && settings.wallpaperId && settings.wallpaperId !== 'none' && wallpaperDataUri && (!wpLayer || !wpLayer.isConnected)) {
-      applyWallpaperAndTheme();
+      safeSync(applyWallpaperAndTheme);
     }
   }, 1500);
 
@@ -9492,14 +9586,14 @@ function pageInstallBeautifyRuntime(
       const nextCfSig = JSON.stringify(next?.conflicts?.summary || null);
       telemetry = next;
       if (!isFreshHold()) {
-        syncContextCapsule();
-        syncDshSubagentPill();
-        updateMonitorNavVisual();
-        syncSidebarDock();
-        syncLiveThoughtChain();
-        syncNoTunNoticeBanner();
-        if (studioPopoverHost) updateStudioTelemetryInPlace();
-        if (monitorOpen) renderMonitorOverlay();
+        safeSync(syncContextCapsule);
+        safeSync(syncDshSubagentPill);
+        safeSync(updateMonitorNavVisual);
+        safeSync(syncSidebarDock);
+        safeSync(syncLiveThoughtChain);
+        safeSync(syncNoTunNoticeBanner);
+        if (studioPopoverHost) safeSync(updateStudioTelemetryInPlace);
+        if (monitorOpen) safeSync(renderMonitorOverlay);
       }
       if (wizardHost && !wizardScanning && (prevCfAt !== nextCfAt || prevCfSig !== nextCfSig)) {
         renderWizardModal();
@@ -9588,6 +9682,8 @@ function buildRuntimeBundle(owner, initialSettings) {
 
 export function startBeautifyInjector({
   productRoots = [],
+  portCacheFile = join(homedir(), '.gemini', 'config', 'agy-beautify', 'cdp-port-cache.json'),
+  discoverHostPorts = discoverHostAntigravityCdpPorts,
   getSettings,
   getSettingsMeta,
   getWallpaperDataUri,
@@ -9610,6 +9706,31 @@ export function startBeautifyInjector({
   let stopped = false;
   let busy = false;
   let tickQueued = false;
+  let lastWorkingPort = '';
+  let lastWrittenCachedPort = '';
+  let lastProcessScanAt = 0;
+  let processScanPorts = [];
+
+  const readPersistedPort = () => {
+    if (!portCacheFile) return '';
+    try {
+      const obj = JSON.parse(readFileSync(portCacheFile, 'utf8'));
+      const p = String(obj?.port || '').trim();
+      return /^\d{1,5}$/.test(p) ? p : '';
+    } catch {
+      return '';
+    }
+  };
+
+  const writePersistedPort = port => {
+    const p = String(port || '').trim();
+    if (!portCacheFile || !p || p === lastWrittenCachedPort) return;
+    try {
+      mkdirSync(dirname(portCacheFile), { recursive: true });
+      writeFileSync(portCacheFile, JSON.stringify({ port: p, updatedAt: Date.now() }), 'utf8');
+      lastWrittenCachedPort = p;
+    } catch {}
+  };
 
   const logOnce = msg => {
     if (lastErr !== msg) { lastErr = msg; console.error('[agy-beautify]', msg); }
@@ -9710,15 +9831,22 @@ export function startBeautifyInjector({
     return entry;
   };
 
-  const isSameLoopbackOrigin = (targetUrl, expectedOrigin) => {
+  const isSameLoopbackOrigin = (targetUrl, expectedOrigins) => {
+    const list = Array.isArray(expectedOrigins) ? expectedOrigins : (expectedOrigins ? [expectedOrigins] : []);
+    if (!list.length) return false;
     try {
       const tu = new URL(targetUrl);
-      const eu = new URL(expectedOrigin);
       const loopHosts = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
-      return tu.protocol === eu.protocol
-        && tu.port === eu.port
-        && loopHosts.has(tu.hostname.toLowerCase())
-        && loopHosts.has(eu.hostname.toLowerCase());
+      if (!loopHosts.has(tu.hostname.toLowerCase())) return false;
+      for (const exp of list) {
+        try {
+          const eu = new URL(exp);
+          if (tu.protocol === eu.protocol && tu.port === eu.port && loopHosts.has(eu.hostname.toLowerCase())) {
+            return true;
+          }
+        } catch {}
+      }
+      return false;
     } catch {
       return false;
     }
@@ -9743,39 +9871,91 @@ export function startBeautifyInjector({
       } catch {}
     }
     for (const dp of directPorts) addPort(dp);
-
-    if (portCandidates.length === 0) {
-      cdpState = 'missing';
-      logOnce('DevToolsActivePort not found');
-      return [];
+    // Recover from Antigravity deleting DevToolsActivePort when a second instance launches without --remote-debugging-port:
+    // keep probing live connected WebSocket ports, cached target ports, and persisted fallback port.
+    for (const entry of sockets.values()) {
+      try {
+        if (!entry.closed && entry.ws?.url) addPort(new URL(entry.ws.url).port);
+      } catch {}
     }
+    for (const t of cachedPages) {
+      try {
+        if (t?.webSocketDebuggerUrl) addPort(new URL(t.webSocketDebuggerUrl).port);
+      } catch {}
+    }
+    if (lastWorkingPort) addPort(lastWorkingPort);
+    const persistedPort = readPersistedPort();
+    if (persistedPort) addPort(persistedPort);
+
+    let hadRealCdpEndpoint = false;
+    const probePort = async port => {
+      const res = await loopbackFetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(2000), redirect: 'error' });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const targets = await res.json();
+      if (!Array.isArray(targets)) throw new Error('invalid /json/list');
+      hadRealCdpEndpoint = true;
+      const origin = await composerOrigin();
+      const loopHosts = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
+      const matched = targets.filter(t => {
+        if (!origin || t?.type !== 'page' || typeof t.id !== 'string' || !t.id || !URL.canParse(t.url) || !isSameLoopbackOrigin(t.url, origin) || !URL.canParse(t.webSocketDebuggerUrl)) return false;
+        const ws = new URL(t.webSocketDebuggerUrl);
+        return ws.protocol === 'ws:'
+          && Number(ws.port) === Number(port)
+          && loopHosts.has(ws.hostname.toLowerCase())
+          && ws.pathname === '/devtools/page/' + t.id
+          && !ws.username
+          && !ws.password;
+      });
+      if (origin && matched.length === 0 && targets.some(t => t?.type === 'page')) {
+        // Not the active Antigravity renderer window (e.g. a different process or non-target port)
+        return null;
+      }
+      cachedPages = matched;
+      lastListAt = now;
+      cdpState = origin ? 'ok' : 'unverified';
+      if (matched.length > 0) {
+        lastWorkingPort = String(port);
+        writePersistedPort(port);
+      }
+      const ids = new Set(cachedPages.map(t => t.id));
+      for (const [id, entry] of sockets) if (!ids.has(id) || !isSameLoopbackOrigin(entry.origin, origin)) retire(entry, id);
+      return cachedPages;
+    };
 
     let lastFetchErr = null;
     for (const port of portCandidates) {
       try {
-        const res = await loopbackFetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(3000), redirect: 'error' });
-        if (!res.ok) throw new Error('HTTP ' + res.status);
-        const targets = await res.json();
-        const origin = await composerOrigin();
-        const loopHosts = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
-        cachedPages = targets.filter(t => {
-          if (!origin || t?.type !== 'page' || typeof t.id !== 'string' || !t.id || !URL.canParse(t.url) || !isSameLoopbackOrigin(t.url, origin) || !URL.canParse(t.webSocketDebuggerUrl)) return false;
-          const ws = new URL(t.webSocketDebuggerUrl);
-          return ws.protocol === 'ws:'
-            && Number(ws.port) === Number(port)
-            && loopHosts.has(ws.hostname.toLowerCase())
-            && ws.pathname === '/devtools/page/' + t.id
-            && !ws.username
-            && !ws.password;
-        });
-        lastListAt = now;
-        cdpState = origin ? 'ok' : 'unverified';
-        const ids = new Set(cachedPages.map(t => t.id));
-        for (const [id, entry] of sockets) if (!ids.has(id) || !isSameLoopbackOrigin(entry.origin, origin)) retire(entry, id);
-        return cachedPages;
+        const res = await probePort(port);
+        if (res !== null) return res;
+      } catch (err) {
+        lastFetchErr = err;
+        if (String(port) === lastWorkingPort) lastWorkingPort = '';
+      }
+    }
+
+    // Throttled host process fallback when DevToolsActivePort was deleted before sidecar started
+    if (now - lastProcessScanAt >= 15_000) {
+      lastProcessScanAt = now;
+      processScanPorts = await discoverHostPorts();
+    }
+    let probedExtra = false;
+    for (const port of processScanPorts) {
+      if (seenPorts.has(String(port))) continue;
+      addPort(port);
+      probedExtra = true;
+      try {
+        const res = await probePort(port);
+        if (res !== null) return res;
       } catch (err) {
         lastFetchErr = err;
       }
+    }
+
+    const hasExplicitCdpSource = files.length > 0 || directPorts.length > 0 || hadRealCdpEndpoint;
+    if (!hasExplicitCdpSource || (portCandidates.length === 0 && !probedExtra)) {
+      cdpState = 'missing';
+      logOnce('DevToolsActivePort not found');
+      return [];
     }
     cdpState = 'unreachable';
     logOnce('CDP list failed: ' + (lastFetchErr?.message || 'unreachable'));

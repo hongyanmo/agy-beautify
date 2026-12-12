@@ -2441,34 +2441,53 @@ sleep 0.6
       return { ok: false, error: '未生成免 TUN 启动器脚本' };
     }
     const restartPs1 = join(launcherDir, 'restart_antigravity.ps1');
-    const script = `
+    const script = `param([string]$Ps1Path = "")
+if (-not $Ps1Path) { $Ps1Path = $env:AGY_PS1 }
 Start-Sleep -Milliseconds 1200
-$procs = Get-Process -Name "Antigravity" -ErrorAction SilentlyContinue
+$procs = Get-Process -Name "Antigravity" -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 }
 foreach ($p in $procs) { try { $null = $p.CloseMainWindow() } catch {} }
-for ($i = 0; $i -lt 16; $i++) {
+for ($i = 0; $i -lt 14; $i++) {
   Start-Sleep -Milliseconds 350
   if (-not (Get-Process -Name "Antigravity" -ErrorAction SilentlyContinue)) { break }
 }
+try { & taskkill.exe /IM Antigravity.exe /F /T 2>$null | Out-Null } catch {}
+try { & taskkill.exe /IM language_server.exe /F /T 2>$null | Out-Null } catch {}
 $left = Get-Process -Name "Antigravity" -ErrorAction SilentlyContinue
 if ($left) { $left | Stop-Process -Force -ErrorAction SilentlyContinue }
 $ls = Get-Process -Name "language_server" -ErrorAction SilentlyContinue
 if ($ls) { $ls | Stop-Process -Force -ErrorAction SilentlyContinue }
-Start-Sleep -Milliseconds 650
+Start-Sleep -Milliseconds 700
 $psExe = Join-Path $env:SystemRoot "System32\\WindowsPowerShell\\v1.0\\powershell.exe"
-Start-Process -FilePath $psExe -WindowStyle Hidden -ArgumentList @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-WindowStyle','Hidden','-File',$env:AGY_PS1,'--agy-force-notun')
+Start-Process -FilePath $psExe -WindowStyle Hidden -ArgumentList @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-WindowStyle','Hidden','-File',$Ps1Path,'--agy-force-notun')
 `;
     writeFileSync(restartPs1, script, 'utf8');
-    const child = spawn(
-      'powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', restartPs1],
-      {
-        env: { ...process.env, AGY_PS1: ps1Path },
-        detached: true,
-        stdio: 'ignore',
+    // Launch via WMI Win32_Process.Create so the restart script runs outside Antigravity's Windows Job Object
+    // and survives when Antigravity & its sidecar tree terminate!
+    const psExePath = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    const cmdLine = `"${psExePath}" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "${restartPs1}" -Ps1Path "${ps1Path}"`;
+    const cimLauncher = `Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $env:AGY_CMD } | Out-Null`;
+    let launchedViaCim = false;
+    try {
+      await execFileAsync(psExePath, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-Command', cimLauncher], {
+        env: { ...process.env, AGY_CMD: cmdLine },
+        timeout: 4000,
         windowsHide: true,
-      },
-    );
-    child.unref();
+      });
+      launchedViaCim = true;
+    } catch {}
+    if (!launchedViaCim) {
+      const child = spawn(
+        psExePath,
+        ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', restartPs1, '-Ps1Path', ps1Path],
+        {
+          env: { ...process.env, AGY_PS1: ps1Path },
+          detached: true,
+          stdio: 'ignore',
+          windowsHide: true,
+        },
+      );
+      child.unref();
+    }
     return {
       ok: true,
       message: '将在 1 秒后以纯原生方式（零 VBS 依赖）重启 Antigravity 进入免 TUN 代理模式',
@@ -2516,25 +2535,44 @@ Start-Process -FilePath $psExe -WindowStyle Hidden -ArgumentList @('-NoProfile',
     }
     if (process.platform === 'win32') {
       const restartCdpPs1 = join(launcherDir, 'restart_antigravity_cdp.ps1');
-      const script = `
+      const script = `param([string]$AgyExe = "")
+if (-not $AgyExe) { $AgyExe = $env:AGY_EXE }
 Start-Sleep -Milliseconds 1100
-$procs = Get-Process -Name "Antigravity" -ErrorAction SilentlyContinue
+$procs = Get-Process -Name "Antigravity" -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 }
 foreach ($p in $procs) { try { $null = $p.CloseMainWindow() } catch {} }
-for ($i = 0; $i -lt 16; $i++) {
+for ($i = 0; $i -lt 14; $i++) {
   Start-Sleep -Milliseconds 350
   if (-not (Get-Process -Name "Antigravity" -ErrorAction SilentlyContinue)) { break }
 }
+try { & taskkill.exe /IM Antigravity.exe /F /T 2>$null | Out-Null } catch {}
+try { & taskkill.exe /IM language_server.exe /F /T 2>$null | Out-Null } catch {}
 $left = Get-Process -Name "Antigravity" -ErrorAction SilentlyContinue
-if ($left) { $left | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 600 }
-Start-Process -FilePath $env:AGY_EXE -ArgumentList @('--remote-debugging-port=0','--remote-debugging-address=127.0.0.1')
+if ($left) { $left | Stop-Process -Force -ErrorAction SilentlyContinue }
+Start-Sleep -Milliseconds 700
+Start-Process -FilePath $AgyExe -ArgumentList @('--remote-debugging-port=0','--remote-debugging-address=127.0.0.1')
 `;
       writeFileSync(restartCdpPs1, script, 'utf8');
-      const child = spawn(
-        'powershell.exe',
-        ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', restartCdpPs1],
-        { env: { ...process.env, AGY_EXE: antigravityExe }, detached: true, stdio: 'ignore', windowsHide: true },
-      );
-      child.unref();
+      // Spawn via WMI Win32_Process.Create so the script escapes Antigravity's Windows Job Object & process tree
+      const psExePath = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+      const cmdLine = `"${psExePath}" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "${restartCdpPs1}" -AgyExe "${antigravityExe}"`;
+      const cimLauncher = `Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $env:AGY_CMD } | Out-Null`;
+      let launchedViaCim = false;
+      try {
+        await execFileAsync(psExePath, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-Command', cimLauncher], {
+          env: { ...process.env, AGY_CMD: cmdLine },
+          timeout: 4000,
+          windowsHide: true,
+        });
+        launchedViaCim = true;
+      } catch {}
+      if (!launchedViaCim) {
+        const child = spawn(
+          psExePath,
+          ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', restartCdpPs1, '-AgyExe', antigravityExe],
+          { env: { ...process.env, AGY_EXE: antigravityExe }, detached: true, stdio: 'ignore', windowsHide: true },
+        );
+        child.unref();
+      }
       return { ok: true, patched: patchRes?.patched || [], message: '✓ 已修复官方快捷方式调试参数，正在重启 Antigravity 使汉化、美化与仪表盘生效...' };
     }
     if (process.platform === 'darwin' || process.platform === 'linux') {

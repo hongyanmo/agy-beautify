@@ -1,8 +1,8 @@
 {
   "name": "agy-beautify",
   "displayName": "AGY Beautify",
-  "version": "2.3.1",
-  "description": "Modular all-in-one Antigravity beautification & productivity suite (v2.3.1): 14 independent DIY modules including side-panel Office preview (Word/Excel/PPT/CSV, fixed under zh-CN localization), Multi-Backend External Subagent Orchestrator (DeepSeek Harness CLI + Official OpenAI Codex CLI + Generic OpenAI-Compatible API with strict per-conversation toggle isolation), Zero-Dependency Feishu & WeCom Smart Robot Remote Control (visible --as-user delivery, /shot full stitched screenshots, QR pairing, interactive cards & verified completion gate), Expanded Antigravity 2.37+ zh-CN UI localization, prominent Check-for-Updates header button, 6 curated atmosphere presets & 8 font packs, pure decode speed & TTFT telemetry, Plugin Conflict Detection, Live Chain-of-Thought, zero-VBS cross-platform No-TUN & CLI proxy, subagent-safe auto-compact, Gemini Starlight effort slider, right-click reveal, and one-click GitHub Release self-update.",
+  "version": "2.3.2",
+  "description": "Modular all-in-one Antigravity beautification & productivity suite (v2.3.2): 14 independent DIY modules adapted for Antigravity 2.40.0+ (updated data-selected row styling, Argon/Neon/Extra/Max effort picker, 2.40.0 side-panel & model quota zh-CN i18n, resilient CDP port recovery when DevToolsActivePort is deleted & clear auto-update --updated debug-port repair prompt), side-panel Office preview (Word/Excel/PPT/CSV), Multi-Backend External Subagent Orchestrator (DSH / Codex CLI / OpenAI-Compatible API), Zero-Dependency Feishu & WeCom Smart Robot Remote Control, 6 atmosphere presets & 8 font packs, pure decode speed & TTFT telemetry, Plugin Conflict Detection, Live Chain-of-Thought, No-TUN & CLI proxy, subagent-safe auto-compact, and one-click GitHub Release self-update.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "/agy-beautify 打开 AGY Beautify 控制台并用手机扫码绑定飞书/企业微信远程控制",

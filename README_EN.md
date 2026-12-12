@@ -8,7 +8,7 @@
   </p>
   <p>
     <img src="https://img.shields.io/badge/Antigravity-2.0%2B-6366f1?style=flat-square" alt="Antigravity 2.0+" />
-    <img src="https://img.shields.io/badge/Version-2.3.1-10b981?style=flat-square" alt="Version 2.3.1" />
+    <img src="https://img.shields.io/badge/Version-2.3.2-10b981?style=flat-square" alt="Version 2.3.2" />
     <img src="https://img.shields.io/badge/Platform-Win%20%7C%20macOS%20%7C%20Linux-0ea5e9?style=flat-square" alt="Windows | macOS | Linux" />
     <img src="https://img.shields.io/badge/Dependencies-Zero-38bdf8?style=flat-square" alt="Zero Dependencies" />
     <img src="https://img.shields.io/badge/License-MIT-f59e0b?style=flat-square" alt="MIT License" />
@@ -17,7 +17,17 @@
 
 ---
 
-**AGY Beautify v2.3.1** is a zero-dependency, non-invasive, fully modular native plugin for **Google Antigravity 2.0** across **Windows, macOS, and Linux**. It never patches `app.asar` or client binaries, carries zero account-ban risk, and lets you enable or disable every single one of its **14 modules** with zero CSS/event residue.
+**AGY Beautify v2.3.2** is a zero-dependency, non-invasive, fully modular native plugin for **Google Antigravity 2.0** across **Windows, macOS, and Linux**. It never patches `app.asar` or client binaries, carries zero account-ban risk, and lets you enable or disable every single one of its **14 modules** with zero CSS/event residue.
+
+## What's New in v2.3.2 (Antigravity v2.40.0 Adaptation + Frozen Context/Quota Dock Fix)
+
+- **🚀 Full Adaptation for Official Antigravity v2.40.0**:
+  - **Critical Fix**: Adapts to Antigravity `v2.40.0` serving the main hub window over **`http://127.0.0.1:<httpPort>`** instead of `https://127.0.0.1:<httpsPort>` (`createComposerOriginResolver` & `isSameLoopbackOrigin` now accept both `httpPort` and legacy `httpsPort`, fixing the `v2.40.0` `CDP list failed: HTTP 404` attach failure);
+  - Bumps `TESTED_OFFICIAL_VERSION` to `2.40.0`, updates sidebar active-row selectors to match `[data-selected="true"]` (replacing the removed `.bg-onyx-selected` class across all skins and background-task detection), and updates the Starlight effort picker for `v2.40.0` `Extra`/`Max` and `modelId` suffixes;
+  - Adds `v2.40.0` zh-CN localization strings for new side-panel viewers (`Virtual File Viewer`, `Artifact Viewer`, `Review Changes`) and model quota notices (`Covered by Banked Resets`, etc.).
+- **🩹 Fixed Frozen Context/Quota Dock & Windows One-Click Restart Hanging**:
+  - Fixes Windows **Repair Debug Port & Restart** / **No-TUN Restart** getting stuck without restarting because the spawned PowerShell script lived inside Antigravity's Job Object / process tree and was killed mid-restart; now spawns detached via `Win32_Process.Create` before terminating and relaunching Antigravity;
+  - Fixes a freeze where `listPages()` stopped pushing `updateTelemetry` / `updateSettings` as soon as `DevToolsActivePort` was removed from disk (even with active WebSocket connections), by preserving live socket ports, persisting `cdp-port-cache.json`, and falling back to host listening-port discovery (`tasklist` + `netstat` on Windows, `lsof` on macOS).
 
 ## What's New in v2.3.1 (Hotfix: Side-Panel Word / Excel / PPT Preview under Auto-Chinese)
 

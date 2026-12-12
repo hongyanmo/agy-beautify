@@ -3473,6 +3473,15 @@ export function createExtSubagentManager({
     ping,
     launchDesktopApp,
     listJobs,
+    getConvJobCounts: () => {
+      const counts = {};
+      for (const j of jobs.values()) {
+        if (!j?.conversationId) continue;
+        if (j.isPing || j.role === '连通性测试') continue;
+        counts[j.conversationId] = (counts[j.conversationId] || 0) + 1;
+      }
+      return counts;
+    },
     clearFinishedJobs,
     getSnapshot,
     startBridge,
@@ -3683,5 +3692,68 @@ export function buildTaskMonitorSnapshot({ mainAttr = null, dshSnapshot = null }
     },
     timeline: timeline.slice(0, 35),
     markdown: mdLines.join('\n'),
+  };
+}
+
+/**
+ * Compare Control Group A (DSH OFF / Pure Main Model) vs Experiment Group B (DSH ON / Main + Subagent).
+ */
+export function compareConversationBenchmarks({ convA, convB } = {}) {
+  const a = convA || buildTaskMonitorSnapshot({});
+  const b = convB || buildTaskMonitorSnapshot({});
+  const pct = (base, next) => (base > 0 ? Math.round(((base - next) / base) * 1000) / 10 : 0);
+
+  const mainTokSaved = a.main.totalTokens - b.main.totalTokens;
+  const mainTokSavedPct = pct(a.main.totalTokens, b.main.totalTokens);
+  const mainUncachedSaved = a.main.uncachedIn - b.main.uncachedIn;
+  const mainUncachedSavedPct = pct(a.main.uncachedIn, b.main.uncachedIn);
+  const mainOutSaved = a.main.totalOut - b.main.totalOut;
+  const mainOutSavedPct = pct(a.main.totalOut, b.main.totalOut);
+  const mainCostSaved = Math.round((a.main.costUsd - b.main.costUsd) * 10000) / 10000;
+  const mainCostSavedPct = pct(a.main.costUsd, b.main.costUsd);
+  const reqSaved = a.main.requests - b.main.requests;
+  const directToolSaved = a.main.directToolCount - b.main.directToolCount;
+  const activeSecSaved = Math.round(((Number(a.main.activeSec) || 0) - (Number(b.main.activeSec) || 0)) * 10) / 10;
+  const activeSecSavedPct = pct(Number(a.main.activeSec) || 0, Number(b.main.activeSec) || 0);
+
+  const signFmt = (v, suffix = '') => `${v >= 0 ? '省 ' : '增 '}${fmtCompactTok(Math.abs(v))}${suffix}`;
+  const pctFmt = p => `${p >= 0 ? '-' : '+'}${Math.abs(p).toFixed(1)}%`;
+  const durDeltaFmt = `${activeSecSaved >= 0 ? '快 ' : '慢 '}${Math.abs(activeSecSaved).toFixed(1)}s (${pctFmt(activeSecSavedPct)})`;
+
+  const markdown = [
+    '### ⚖️ A/B 对比报告：纯主模型 (A) vs 主模型 + DSH 子代理 (B)',
+    '',
+    `- **对照组 A（纯主模型）**：\`${a.main.conversationId.slice(0, 8)}\` · ${a.main.title} (${a.main.modelName || '-'})`,
+    `- **实验组 B（主+DSH）**：\`${b.main.conversationId.slice(0, 8)}\` · ${b.main.title} (${b.main.modelName || '-'}) · DSH 主动触发：${b.dsh.triggeredProactively ? `✅ ${b.dsh.autoTriggeredRuns} 次` : '⏸ 0 次'}`,
+    '',
+    '| 指标 | 对照组 A（纯主模型） | 实验组 B（开 DSH） | 变化 / 节省 |',
+    '|---|---:|---:|---:|',
+    `| 🧠 主模型总 Token | ${fmtCompactTok(a.main.totalTokens)} | ${fmtCompactTok(b.main.totalTokens)} | **${signFmt(mainTokSaved)} (${pctFmt(mainTokSavedPct)})** |`,
+    `| 🧠 主模型新输入（非缓存） | ${fmtCompactTok(a.main.uncachedIn)} | ${fmtCompactTok(b.main.uncachedIn)} | ${signFmt(mainUncachedSaved)} (${pctFmt(mainUncachedSavedPct)}) |`,
+    `| 🧠 主模型输出 Token | ${fmtCompactTok(a.main.totalOut)} | ${fmtCompactTok(b.main.totalOut)} | ${signFmt(mainOutSaved)} (${pctFmt(mainOutSavedPct)}) |`,
+    `| 💵 主模型预估费用 | $${a.main.costUsd.toFixed(4)} | $${b.main.costUsd.toFixed(4)} | **${mainCostSaved >= 0 ? '省' : '增'} $${Math.abs(mainCostSaved).toFixed(4)} (${pctFmt(mainCostSavedPct)})** |`,
+    `| ⏱ 端到端活跃用时 | ${(Number(a.main.activeSec) || 0).toFixed(1)}s | ${(Number(b.main.activeSec) || 0).toFixed(1)}s | **${durDeltaFmt}** |`,
+    `| 🔁 主模型请求 / 直调工具 | ${a.main.requests} 次 / ${a.main.directToolCount} 工具 | ${b.main.requests} 次 / ${b.main.directToolCount} 工具 | ${reqSaved >= 0 ? '-' : '+'}${Math.abs(reqSaved)} 请求 / ${directToolSaved >= 0 ? '-' : '+'}${Math.abs(directToolSaved)} 工具 |`,
+    `| 🤖 DSH 子代理分担 | 0 次 / 0 tok | ${b.dsh.runs} 次（主动 ${b.dsh.autoTriggeredRuns}）/ ${fmtCompactTok(b.dsh.totalTokens)} tok | 输入缓存命中 ${b.dsh.cacheHitPct}% · 内部工具 ${b.dsh.internalToolCalls} 次 |`,
+  ].join('\n');
+
+  return {
+    a,
+    b,
+    delta: {
+      mainTokensSaved: mainTokSaved,
+      mainTokensSavedPct: mainTokSavedPct,
+      mainUncachedSaved,
+      mainUncachedSavedPct,
+      mainOutputSaved: mainOutSaved,
+      mainOutputSavedPct: mainOutSavedPct,
+      mainCostUsdSaved: mainCostSaved,
+      mainCostSavedPct,
+      activeSecSaved,
+      activeSecSavedPct,
+      requestsSaved: reqSaved,
+      directToolsSaved: directToolSaved,
+    },
+    markdown,
   };
 }

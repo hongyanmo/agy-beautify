@@ -552,6 +552,26 @@ export const ZH_EXACT = {
   'Discard': '放弃',
   'Revert': '撤销',
   'Files edited': '已修改文件',
+
+  // Antigravity 2.40.0+ Side Panels, Viewers & Model Selector
+  'Virtual File Viewer': '虚拟文件查看器',
+  'Artifact Viewer': '产物查看器',
+  'Review Changes': '变更审查',
+  'Browser Subagent Viewer': '浏览器子代理视图',
+  'Background Task Output': '后台任务输出',
+  'Sidecar View': 'Sidecar 视图',
+  'MCP App': 'MCP 应用',
+  'Side Panel': '侧边面板',
+  'Covered by Banked Resets': '由储备重置额度覆盖',
+  'Banked Resets': '储备重置额度',
+  'Preview is not available for this file type.': '当前文件类型暂不支持原生预览。',
+  'Select Model': '选择模型',
+  'Loading models...': '正在加载模型列表...',
+  'Your quota for this model has been reached.': '该模型的可用额度已耗尽。',
+  'Your quota for this model is running low.': '该模型的可用额度即将耗尽。',
+  'Start paid Pro for Argon & Neon': '开通 Pro 套餐解锁 Argon 与 Neon',
+  'Higher limits on AI Ultra': 'AI Ultra 享有更高额度上限',
+  'Upgrade for access': '升级套餐以获取权限',
 };
 
 const ZH_EXACT_LOWER = new Map();

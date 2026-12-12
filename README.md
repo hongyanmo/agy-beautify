@@ -8,7 +8,7 @@
   </p>
   <p>
     <img src="https://img.shields.io/badge/Antigravity-2.0%2B-6366f1?style=flat-square" alt="Antigravity 2.0+" />
-    <img src="https://img.shields.io/badge/Version-2.3.1-10b981?style=flat-square" alt="Version 2.3.1" />
+    <img src="https://img.shields.io/badge/Version-2.3.2-10b981?style=flat-square" alt="Version 2.3.2" />
     <img src="https://img.shields.io/badge/Platform-Win%20%7C%20macOS%20%7C%20Linux-0ea5e9?style=flat-square" alt="Windows | macOS | Linux" />
     <img src="https://img.shields.io/badge/Dependencies-Zero-38bdf8?style=flat-square" alt="Zero Dependencies" />
     <img src="https://img.shields.io/badge/License-MIT-f59e0b?style=flat-square" alt="MIT License" />
@@ -17,7 +17,19 @@
 
 ---
 
-**AGY Beautify v2.3.1** 是一款专为 **Google Antigravity 2.0** 打造的纯原生、零侵入模块化美化与效率套件：支持 **Windows / macOS / Linux** 全平台，零第三方依赖，不修改客户端 `app.asar` 与任何程序文件，**零封号风险**；全部 **14 项功能**均可按需自由勾选 DIY，关闭即零残留，卸载一键还原。
+**AGY Beautify v2.3.2** 是一款专为 **Google Antigravity 2.0** 打造的纯原生、零侵入模块化美化与效率套件：支持 **Windows / macOS / Linux** 全平台，零第三方依赖，不修改客户端 `app.asar` 与任何程序文件，**零封号风险**；全部 **14 项功能**均可按需自由勾选 DIY，关闭即零残留，卸载一键还原。
+
+## v2.3.2 兼容适配升级（全面适配 Antigravity v2.40.0 + 上下文/配额卡片防卡死修复）
+
+- **🚀 全面适配 Antigravity v2.40.0 官方新版**：
+  - **关键修复**：适配 Antigravity `v2.40.0` 将主窗口地址从 `https://127.0.0.1:<httpsPort>` 切换为 **`http://127.0.0.1:<httpPort>`** 的协议变化（`createComposerOriginResolver` 与 `isSameLoopbackOrigin` 现同时兼容新 `httpPort` 与旧版 `httpsPort`，彻底解决 `v2.40.0` 开启调试端口仍报 `CDP list failed: HTTP 404`、无法挂载的适配故障）；
+  - 官方基线版本同步升级至 `v2.40.0`（消除新版检测误报），并补齐 `2.40.0` 侧边栏会话选中态 `[data-selected="true"]`（替代已移除的 `.bg-onyx-selected`），恢复全皮肤选中高亮与后台运行态识别；
+  - 星尘模型滑条适配 `v2.40.0` 新推理档位格式（支持括号/无括号后缀、`modelId` 后缀识别及 `Extra` / `Max` 档位）；
+  - 汉化词典新增 `v2.40.0` 侧边面板与模型配额提示词条（`Virtual File Viewer`、`Artifact Viewer`、`Covered by Banked Resets` 等）。
+- **🩹 修复上下文与配额重置卡片卡死，以及 Windows 一键重启卡住未重启问题**：
+  - 修复 Windows 下「一键修复调试端口并重启」与「免 TUN 重启」子进程因位于 Antigravity Job Object/进程树内、杀掉自身进程树时连带中止脚本导致卡在“正在重启…”不重启的 Bug，现改用 `Win32_Process.Create` 脱离宿主作业对象后执行完整重启；
+  - 修复 `DevToolsActivePort` 被次级进程或外部清理删除后，Sidecar 已连接页面却因仅依赖磁盘文件而停止推送遥测导致上下文百分比/速率/配额倒计时数字冻结的问题，新增已连 WebSocket 端口、`cdp-port-cache.json` 持久化与宿主监听端口（Win `tasklist`/`netstat`、macOS `lsof`）自动找回；
+  - 优化窄侧边栏内调试端口提示自动换行，避免文字裁切。
 
 ## v2.3.1 热修复（修复右侧栏 Word / Excel / PPT 文档预览在中文模式下失效）
 

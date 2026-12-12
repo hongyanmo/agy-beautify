@@ -525,9 +525,9 @@ export function createSidebarHtml() {
       </div>
     </div>
 
-    <div id="cdpRepairBanner" class="mod-off-banner" style="flex-direction:column;align-items:stretch;gap:7px;border-color:rgba(248,113,113,0.48);background:rgba(239,68,68,0.10);">
+    <div id="cdpRepairBanner" class="mod-off-banner" style="flex-direction:column;align-items:stretch;gap:7px;border-color:rgba(248,113,113,0.48);background:rgba(239,68,68,0.10);overflow-wrap:anywhere;word-break:break-word;">
       <div style="font-weight:700;color:var(--agy-text);">⚠️ 未检测到 Antigravity 调试端口（汉化 / 美化 / 仪表盘暂未挂载）</div>
-      <div id="cdpRepairHint" class="sub-txt" style="line-height:1.5;">常见原因：通过未带 <code>--remote-debugging-port=0</code> 的普通快捷方式启动（例如点过免 TUN 彻底还原后）。点击下方按钮仅补回标准调试参数并重启，<b>不开免 TUN、零改程序文件</b>。</div>
+      <div id="cdpRepairHint" class="sub-txt" style="line-height:1.5;white-space:normal;overflow-wrap:anywhere;word-break:break-word;">常见原因：通过未带 <code>--remote-debugging-port=0</code> 的普通快捷方式启动（或客户端自动更新重启后）。点击下方按钮仅补回标准调试参数并重启，<b>不开免 TUN、零改程序文件</b>。</div>
       <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
         <button id="btnRepairCdpRestart" type="button" class="btn primary">🔧 一键修复调试端口并重启</button>
         <button id="btnRepairCdpOnly" type="button" class="btn">仅修复快捷方式（下次生效）</button>

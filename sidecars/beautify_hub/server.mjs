@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scanPluginConflicts } from './conflict_detector.mjs';
-import { buildTaskMonitorSnapshot, createExtSubagentManager, resolveBackendForProvider } from './ext_subagent.mjs';
+import { buildTaskMonitorSnapshot, compareConversationBenchmarks, createExtSubagentManager, resolveBackendForProvider } from './ext_subagent.mjs';
 import { createImBridgeManager } from './im_bridge.mjs';
 import { startBeautifyInjector } from './injector.mjs';
 import { ensureLoopbackNoProxy, loopbackFetch } from './loopback_fetch.mjs';
@@ -1839,6 +1839,7 @@ if (isMain) {
 
   const injector = startBeautifyInjector({
     productRoots: getProductRoots(process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR),
+    portCacheFile: join(getConfigDir(), 'cdp-port-cache.json'),
     getSettings: () => settingsStore.read(),
     getSettingsMeta: () => ({ ackClientRev, sidecarRev }),
     getWallpaperDataUri: id => resolveWallpaperDataUri(id),
@@ -2258,6 +2259,32 @@ if (isMain) {
     app.api('/api/im/test', async data => {
       const res = await imBridge.sendTestNotification(data?.target || 'all');
       return { ...res, imBridge: imBridge.getSnapshot() };
+    }, 'POST');
+
+    app.api('/api/ext-subagent/compare', data => {
+      const dash = readUsageCached(Boolean(data?.refresh));
+      const dshJobCounts = extSubagent.getConvJobCounts();
+      const convs = [...(dash?.conversations || [])]
+        .sort((x, y) => (Number(y.lastUpdatedMs) || 0) - (Number(x.lastUpdatedMs) || 0))
+        .slice(0, 40)
+        .map(c => ({
+          id: c.id,
+          title: c.title,
+          model: c.model,
+          tokens: c.tokens,
+          costUsd: c.costUsd,
+          dshDispatchCount: Math.max(c.dshDispatchCount || 0, Number(dshJobCounts[c.id]) || 0),
+          lastUpdatedMs: c.lastUpdatedMs || 0,
+        }));
+      const idA = String(data?.convA || '').trim();
+      const idB = String(data?.convB || '').trim();
+      const comparison = idA && idB
+        ? compareConversationBenchmarks({
+          convA: buildConvMonitor(idA, { allowLatest: false }),
+          convB: buildConvMonitor(idB, { allowLatest: false }),
+        })
+        : null;
+      return { ok: true, conversations: convs, comparison };
     }, 'POST');
 
     app.api('/api/conflicts', async data => {

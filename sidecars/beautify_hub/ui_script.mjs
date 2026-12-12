@@ -264,6 +264,8 @@ function renderDashboard(data) {
         cdpHint.innerHTML = 'Linux 下 Antigravity 默认启动可能未携带 <code>--remote-debugging-port=0</code>。点击下方按钮自动修补应用菜单并重启，或在终端运行：<code>antigravity --remote-debugging-port=0 --remote-debugging-address=127.0.0.1</code>' + (diag ? '<br/>' + diag : '');
       } else if (isMacPlat) {
         cdpHint.innerHTML = 'macOS 下请点击下方按钮以调试端口重启，或在终端运行：<code>open -a Antigravity --args --remote-debugging-port=0 --remote-debugging-address=127.0.0.1</code>' + (diag ? '<br/>' + diag : '');
+      } else {
+        cdpHint.innerHTML = '常见原因：Antigravity 客户端自动更新重启（<code>--updated</code>）或从普通快捷方式启动，导致未携带 <code>--remote-debugging-port=0</code>。点击下方按钮即可自动补齐快捷方式调试参数并重启恢复（<b>不开免 TUN、零改程序文件</b>）。' + (diag ? '<br/>' + diag : '');
       }
     }
   } else {
