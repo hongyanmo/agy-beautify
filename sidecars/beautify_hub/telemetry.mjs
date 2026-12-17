@@ -911,6 +911,8 @@ export function createTelemetryEngine({ conversationDirs = getConversationDirs()
         startedAtMs: 0,
         lastActivityMs: walSt?.mtimeMs || lastStepMs || st.mtimeMs,
         thoughtText: '',
+        thoughtSteps: [],
+        turnKey: '',
         thoughtCount: 0,
         activeTool: null,
         recentSteps: [],
@@ -925,6 +927,7 @@ export function createTelemetryEngine({ conversationDirs = getConversationDirs()
           let runningStep = null;
           let latestThought = '';
           let thoughtCount = 0;
+          const thoughtSteps = [];
           let latestReply = '';
           let turnStartMs = lastUserStepMs || 0;
           let latestActMs = walSt?.mtimeMs || st.mtimeMs;
@@ -944,7 +947,9 @@ export function createTelemetryEngine({ conversationDirs = getConversationDirs()
               const { thought, reply } = extractThoughtFromStepPayload(tr.thought_payload);
               if (thought) {
                 thoughtCount++;
-                latestThought = thought;
+                const cleanTh = thought.replace(/\r\n/g, '\n').trim();
+                latestThought = cleanTh;
+                thoughtSteps.push({ idx: tr.idx, seq: thoughtCount, text: cleanTh.slice(0, 20000) });
               }
               if (reply) latestReply = reply;
             } else if (tr.step_type === 132) {
@@ -985,12 +990,17 @@ export function createTelemetryEngine({ conversationDirs = getConversationDirs()
             phase = 'connecting';
           }
 
+          const fullLatestThought = latestThought ? latestThought.replace(/\r\n/g, '\n').trim() : '';
           activity = {
             running: hasRunning,
             phase,
             startedAtMs: turnStartMs || lastStepMs || st.mtimeMs,
             lastActivityMs: latestActMs,
-            thoughtText: latestThought ? latestThought.replace(/\r\n/g, '\n').trim().slice(0, 600) : '',
+            thoughtText: fullLatestThought.slice(0, 32000),
+            thoughtTruncated: fullLatestThought.length > 32000,
+            thoughtLength: fullLatestThought.length,
+            thoughtSteps: thoughtSteps.slice(-12),
+            turnKey: `${lastUserStepIdx}:${turnStartMs || 0}`,
             thoughtCount,
             hasReply: Boolean(latestReply),
             activeTool,

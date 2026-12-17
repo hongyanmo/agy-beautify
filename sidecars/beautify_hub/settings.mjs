@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -288,6 +288,18 @@ export const DEFAULT_SETTINGS = {
   officePreviewEnabled: true,
   // Module 11: Live Chain-of-Thought & Step Activity Ticker
   showLiveThoughtChain: true,
+  thoughtTranslateMode: 'off', // 'off' | 'machine' | 'ai' (opt-in by default; zero unsolicited network calls)
+  thoughtTranslateScope: 'live', // 'live' | 'native' | 'both'
+  thoughtTranslateView: 'translated', // 'translated' | 'bilingual' | 'raw'
+  thoughtTranslateTargetLang: 'zh-CN', // 'zh-CN' | 'zh-TW' | 'en' | 'ja' | 'ko'
+  thoughtTranslateAiConnId: '', // optional reuse of extSubagentApiConnections id
+  thoughtTranslateAiBaseUrl: '',
+  thoughtTranslateAiModel: '',
+  thoughtTranslateAiStyle: 'technical', // 'technical' | 'concise'
+  thoughtTranslateAiFallback: true,
+  thoughtTranslateAiDisableThinking: true,
+  thoughtTranslateStreamPolicy: 'hybrid', // 'hybrid' | 'realtime' | 'settled'
+  thoughtTranslateKeepAfterDone: true,
   // Module 13: Multi-Backend External Subagent Orchestrator (DSH / Codex CLI / OpenAI API)
   extSubagentEnabled: false,
   extSubagentGlobalEnabled: false,
@@ -1070,6 +1082,24 @@ export function sanitizeSettings(raw) {
     noTunNoticeDismissed: bool('noTunNoticeDismissed', DEFAULT_SETTINGS.noTunNoticeDismissed),
     officePreviewEnabled: bool('officePreviewEnabled', DEFAULT_SETTINGS.officePreviewEnabled),
     showLiveThoughtChain: bool('showLiveThoughtChain', DEFAULT_SETTINGS.showLiveThoughtChain),
+    thoughtTranslateMode: oneOf(obj.thoughtTranslateMode, ['off', 'machine', 'ai'], DEFAULT_SETTINGS.thoughtTranslateMode),
+    thoughtTranslateScope: oneOf(obj.thoughtTranslateScope, ['live', 'native', 'both'], DEFAULT_SETTINGS.thoughtTranslateScope),
+    thoughtTranslateView: oneOf(obj.thoughtTranslateView, ['translated', 'bilingual', 'raw'], DEFAULT_SETTINGS.thoughtTranslateView),
+    thoughtTranslateTargetLang: oneOf(obj.thoughtTranslateTargetLang, ['zh-CN', 'zh-TW', 'en', 'ja', 'ko'], DEFAULT_SETTINGS.thoughtTranslateTargetLang),
+    thoughtTranslateAiConnId: typeof obj.thoughtTranslateAiConnId === 'string'
+      ? obj.thoughtTranslateAiConnId.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '-').slice(0, 32)
+      : DEFAULT_SETTINGS.thoughtTranslateAiConnId,
+    thoughtTranslateAiBaseUrl: typeof obj.thoughtTranslateAiBaseUrl === 'string'
+      ? obj.thoughtTranslateAiBaseUrl.trim().slice(0, 240)
+      : DEFAULT_SETTINGS.thoughtTranslateAiBaseUrl,
+    thoughtTranslateAiModel: typeof obj.thoughtTranslateAiModel === 'string'
+      ? obj.thoughtTranslateAiModel.trim().slice(0, 96)
+      : DEFAULT_SETTINGS.thoughtTranslateAiModel,
+    thoughtTranslateAiStyle: oneOf(obj.thoughtTranslateAiStyle, ['technical', 'concise'], DEFAULT_SETTINGS.thoughtTranslateAiStyle),
+    thoughtTranslateAiFallback: bool('thoughtTranslateAiFallback', DEFAULT_SETTINGS.thoughtTranslateAiFallback),
+    thoughtTranslateAiDisableThinking: bool('thoughtTranslateAiDisableThinking', DEFAULT_SETTINGS.thoughtTranslateAiDisableThinking),
+    thoughtTranslateStreamPolicy: oneOf(obj.thoughtTranslateStreamPolicy, ['hybrid', 'realtime', 'settled'], DEFAULT_SETTINGS.thoughtTranslateStreamPolicy),
+    thoughtTranslateKeepAfterDone: bool('thoughtTranslateKeepAfterDone', DEFAULT_SETTINGS.thoughtTranslateKeepAfterDone),
     extSubagentEnabled: bool('extSubagentEnabled', DEFAULT_SETTINGS.extSubagentEnabled),
     extSubagentGlobalEnabled: bool('extSubagentGlobalEnabled', DEFAULT_SETTINGS.extSubagentGlobalEnabled),
     extSubagentBackend: oneOf(obj.extSubagentBackend, ['deepseek-harness', 'codex-cli', 'openai-api'], DEFAULT_SETTINGS.extSubagentBackend),
@@ -1140,13 +1170,18 @@ export function sanitizeSettings(raw) {
 
 export function createSettingsStore(filePath = getSettingsFilePath()) {
   let cached = null;
+  let cachedMtimeMs = -1;
   const existedAtStart = existsSync(filePath);
   const read = () => {
-    if (cached) return cached;
+    let diskMtimeMs = -1;
+    try { diskMtimeMs = statSync(filePath).mtimeMs; } catch {}
+    if (cached && diskMtimeMs === cachedMtimeMs) return cached;
     try {
       cached = sanitizeSettings(JSON.parse(readFileSync(filePath, 'utf8')));
+      cachedMtimeMs = diskMtimeMs;
     } catch {
       cached = sanitizeSettings(DEFAULT_SETTINGS);
+      cachedMtimeMs = -1;
     }
     return cached;
   };
@@ -1154,6 +1189,7 @@ export function createSettingsStore(filePath = getSettingsFilePath()) {
     cached = sanitizeSettings(next);
     mkdirSync(dirname(filePath), { recursive: true });
     writeFileSync(filePath, JSON.stringify(cached, null, 2) + '\n', 'utf8');
+    try { cachedMtimeMs = statSync(filePath).mtimeMs; } catch {}
     return cached;
   };
   const update = patch => write({ ...read(), ...(patch && typeof patch === 'object' ? patch : {}) });

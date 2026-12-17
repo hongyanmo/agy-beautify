@@ -841,6 +841,126 @@ export function createSidebarHtml() {
         </details>
       </div>
 
+      <div class="card" id="cardThoughtTranslate">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
+          <h3 style="margin:0;">实时思维链翻译</h3>
+          <span class="badge" id="thoughtTrStatusBadge">已关闭</span>
+        </div>
+        <div style="margin-bottom:8px;">
+          <div class="sub-txt" style="margin-bottom:4px;">翻译作用范围</div>
+          <div class="seg" id="segThoughtTrScope">
+            <button type="button" data-trscope="live">仅实时卡片</button>
+            <button type="button" data-trscope="native">仅原生思考块</button>
+            <button type="button" data-trscope="both">两者都要</button>
+          </div>
+        </div>
+        <div style="margin-bottom:8px;">
+          <div class="sub-txt" style="margin-bottom:4px;">翻译引擎</div>
+          <div class="seg" id="segThoughtTrMode">
+            <button type="button" data-trmode="off">关闭</button>
+            <button type="button" data-trmode="machine">免费机翻</button>
+            <button type="button" data-trmode="ai">AI 润色</button>
+          </div>
+        </div>
+        <div style="margin-bottom:8px;">
+          <div class="sub-txt" style="margin-bottom:4px;">默认显示视图（卡片内也可一键切换）</div>
+          <div class="seg" id="segThoughtTrView">
+            <button type="button" data-trview="translated">仅译文</button>
+            <button type="button" data-trview="bilingual">中英双语</button>
+            <button type="button" data-trview="raw">仅原文</button>
+          </div>
+        </div>
+        <div style="margin-bottom:8px;">
+          <div class="sub-txt" style="margin-bottom:4px;">流式翻译策略</div>
+          <div class="seg" id="segThoughtTrStreamPolicy">
+            <button type="button" data-trstream="hybrid">混合流式</button>
+            <button type="button" data-trstream="realtime">实时直调</button>
+            <button type="button" data-trstream="settled">停顿再译</button>
+          </div>
+          <div class="sub-txt" style="margin-top:3px;font-size:10.5px;">混合流式：AI 模式下边出边用机翻秒出预览，停顿或结束后再用 AI 一次性精修，兼顾速度与省 Token。</div>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;">
+          <span class="sub-txt">目标语言</span>
+          <select id="selThoughtTrLang" style="padding:5px 8px;border-radius:8px;border:1px solid var(--agy-border);background:var(--agy-input-bg);color:var(--agy-text);font-size:11.5px;outline:none;">
+            <option value="zh-CN">简体中文 (zh-CN)</option>
+            <option value="zh-TW">繁體中文 (zh-TW)</option>
+            <option value="en">English (en)</option>
+            <option value="ja">日本語 (ja)</option>
+            <option value="ko">한국어 (ko)</option>
+          </select>
+        </div>
+        <div class="toggle-row" style="padding:5px 0;">
+          <div>
+            <div class="toggle-title" style="font-size:12px;">任务完成后保留思考译文卡片</div>
+            <div class="toggle-sub">避免回答结束瞬间消失，支持翻看本轮多段思考与手动关闭</div>
+          </div>
+          <input type="checkbox" id="chkThoughtTrKeepAfterDone" />
+        </div>
+        <details class="advanced" id="thoughtTrAiDetails">
+          <summary><span>AI 润色接口配置（OpenAI 兼容 API）</span></summary>
+          <div style="margin-top:8px;display:flex;flex-direction:column;gap:7px;">
+            <div style="display:flex;gap:4px;flex-wrap:wrap;" id="thoughtTrPresets">
+              <button type="button" class="btn" style="padding:3px 7px;font-size:10.5px;" data-trpreset="gemini">Gemini</button>
+              <button type="button" class="btn" style="padding:3px 7px;font-size:10.5px;" data-trpreset="deepseek">DeepSeek</button>
+              <button type="button" class="btn" style="padding:3px 7px;font-size:10.5px;" data-trpreset="siliconflow">硅基流动</button>
+              <button type="button" class="btn" style="padding:3px 7px;font-size:10.5px;" data-trpreset="openai">OpenAI</button>
+              <button type="button" class="btn" style="padding:3px 7px;font-size:10.5px;" data-trpreset="openrouter">OpenRouter</button>
+              <button type="button" class="btn" style="padding:3px 7px;font-size:10.5px;" data-trpreset="ollama">本地 Ollama</button>
+            </div>
+            <div id="thoughtTrConnWrap" style="display:none;align-items:center;justify-content:space-between;gap:8px;">
+              <span class="sub-txt">复用已有接口</span>
+              <select id="selThoughtTrConn" style="flex:1;min-width:0;padding:5px 8px;border-radius:8px;border:1px solid var(--agy-border);background:var(--agy-input-bg);color:var(--agy-text);font-size:11.5px;outline:none;">
+                <option value="">独立填写下方地址与密钥</option>
+              </select>
+            </div>
+            <input type="text" id="inpThoughtTrBaseUrl" placeholder="API Base URL，如 https://api.deepseek.com/v1" />
+            <div class="row-actions" style="margin-top:0;">
+              <input type="text" id="inpThoughtTrModel" placeholder="模型 ID，如 gemini-3.5-flash-lite / deepseek-chat" />
+              <button type="button" class="btn" id="btnThoughtTrFetchModels">🔄 拉取模型</button>
+            </div>
+            <select id="selThoughtTrModelList" style="display:none;width:100%;padding:6px 8px;border-radius:8px;border:1px solid var(--agy-border);background:var(--agy-input-bg);color:var(--agy-text);font-size:11.5px;outline:none;">
+              <option value="">请先点击右侧「拉取模型」获取列表</option>
+            </select>
+            <div class="row-actions" style="margin-top:0;">
+              <input type="password" id="inpThoughtTrApiKey" placeholder="当前接口 API Key（按接口地址独立保存，留空保持不变）" />
+              <button type="button" class="btn" id="btnThoughtTrClearKey">清除</button>
+            </div>
+            <div class="sub-txt" id="thoughtTrKeyHint">未保存独立密钥</div>
+            <div class="sub-txt" id="thoughtTrDirtyHint" style="display:none;color:var(--agy-warn);font-weight:600;">⚠ 接口配置有未保存修改，请点击下方「保存 AI 配置」生效</div>
+            <div>
+              <div class="sub-txt" style="margin-bottom:4px;">AI 润色风格</div>
+              <div class="seg" id="segThoughtTrStyle">
+                <button type="button" data-trstyle="technical">工程手稿</button>
+                <button type="button" data-trstyle="concise">精简摘要</button>
+              </div>
+            </div>
+            <div class="toggle-row" style="padding:4px 0;">
+              <div>
+                <div class="toggle-title" style="font-size:12px;">降低翻译模型自身推理开销</div>
+                <div class="toggle-sub">对 Gemini / OpenAI 等接口发送 minimal 推理档位，不支持时自动回退</div>
+              </div>
+              <input type="checkbox" id="chkThoughtTrDisableThinking" />
+            </div>
+            <div class="toggle-row" style="padding:4px 0;">
+              <div>
+                <div class="toggle-title" style="font-size:12px;">AI 失败时自动降级免费机翻</div>
+                <div class="toggle-sub">未填 Key、限流或超时时自动切换 Google / Bing 机翻</div>
+              </div>
+              <input type="checkbox" id="chkThoughtTrFallback" />
+            </div>
+            <div class="row-actions" style="margin-top:2px;">
+              <button type="button" class="btn primary" id="btnThoughtTrSave">💾 保存 AI 配置</button>
+            </div>
+          </div>
+        </details>
+        <div class="row-actions" style="margin-top:9px;flex-wrap:wrap;">
+          <button type="button" class="btn" id="btnThoughtTrTest">🧪 测试当前引擎</button>
+          <button type="button" class="btn" id="btnThoughtTrClearCache">🧹 清空翻译缓存</button>
+        </div>
+        <div class="sub-txt" id="thoughtTrCacheHint" style="margin-top:6px;">内存译文缓存：0 条 / 0 段（仅存内存，重启自动清零）</div>
+        <div id="thoughtTrTestOut" class="sub-txt" style="display:none;margin-top:7px;padding:7px 9px;border-radius:8px;background:var(--agy-card-alt);border:1px solid var(--agy-border);line-height:1.5;white-space:pre-wrap;word-break:break-word;"></div>
+      </div>
+
       <div class="card">
         <h3>快捷方式与网络代理</h3>
         <div class="sub-txt" style="line-height:1.5;">Antigravity 2.39+ 已原生支持系统代理，日常无需免 TUN；若仅需启用汉化/美化/仪表盘，修复默认快捷方式即可。</div>

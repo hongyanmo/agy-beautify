@@ -5114,3 +5114,304 @@ test('Antigravity executable resolution, launcher stale-exe refresh & Linux desk
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('Live Thought Chain dual-mode translator: full thought (>600 chars), code masking, GTX->Bing fallback, para cache & AI polish', async () => {
+  const {
+    createThoughtTranslator,
+    maskCodeSpans,
+    restoreCodeSpans,
+    needsTranslation,
+    assertAllowedMtUrl,
+  } = await import('./thought_translator.mjs');
+
+  // 1. Code masking & restore preserves inline code and fenced blocks
+  const sample = 'Check `syncLiveThoughtChain()` in `injector.mjs`:\n```js\nconst x = 1;\n```\nThen return.';
+  const { masked, spans, tag } = maskCodeSpans(sample);
+  assert.ok(!masked.includes('syncLiveThoughtChain'));
+  assert.ok(!masked.includes('const x = 1'));
+  const simulatedMt = masked.replace('Check', '检查').replace('Then return.', '然后返回。').replace(`__${tag}_0__`, `__ ${tag} _ 0 __`);
+  const restored = restoreCodeSpans(simulatedMt, spans, tag);
+  assert.match(restored, /`syncLiveThoughtChain\(\)`/);
+  assert.match(restored, /const x = 1;/);
+
+  // 2. Language detection heuristic
+  assert.equal(needsTranslation('我已经检查完了全部代码，准备开始修改设置面板。', 'zh-CN'), false);
+  assert.equal(needsTranslation('I need to inspect telemetry.mjs to verify how full thoughts are parsed.', 'zh-CN'), true);
+  assert.equal(needsTranslation('先看下代码：I need to inspect telemetry.mjs and fix the truncation limit right now.', 'zh-CN'), true);
+  assert.throws(() => assertAllowedMtUrl('http://translate.googleapis.com/x'));
+  assert.throws(() => assertAllowedMtUrl('https://evil.example.com/translate'));
+
+  // 3. Machine translate GTX + incremental paragraph cache + Bing fallback + AI polish + AI fallback
+  const cfgDir = mkdtempSync(join(tmpdir(), 'agy-thought-tr-'));
+  try {
+    let gtxCalls = 0;
+    let bingCalls = 0;
+    let aiCalls = 0;
+    let forceGtx429 = false;
+    let forceAi500 = false;
+
+    const fakeHttp = async (urlStr, opts = {}) => {
+      if (urlStr.startsWith('https://translate.googleapis.com/')) {
+        gtxCalls++;
+        if (forceGtx429) return { status: 429, headers: {}, text: 'rate limited' };
+        const q = new URL(urlStr).searchParams.get('q') || '';
+        return { status: 200, headers: {}, text: JSON.stringify([[[`[GTX译] ${q}`, q]]]) };
+      }
+      if (urlStr.startsWith('https://clients5.google.com/')) {
+        if (forceGtx429) return { status: 429, headers: {}, text: 'rate limited' };
+        const q = new URL(urlStr).searchParams.get('q') || '';
+        return { status: 200, headers: {}, text: JSON.stringify([[`[GDict译] ${q}`, 'en']]) };
+      }
+      if (urlStr.includes('bing.com/translator')) {
+        return {
+          status: 200,
+          headers: {},
+          text: '<script>IG:"TEST_IG";var params_AbusePreventionHelper = [123456, "BING_TOK", 3600000];</script><div data-iid="translator.5023"></div>',
+        };
+      }
+      if (urlStr.includes('bing.com/ttranslatev3')) {
+        bingCalls++;
+        const params = new URLSearchParams(String(opts.body || ''));
+        const txt = params.get('text') || '';
+        return { status: 200, headers: {}, text: JSON.stringify([{ translations: [{ text: `[Bing译] ${txt}` }] }]) };
+      }
+      if (urlStr === 'https://api.deepseek.com/v1/chat/completions') {
+        aiCalls++;
+        if (forceAi500) {
+          return { status: 500, headers: {}, text: JSON.stringify({ error: { message: 'upstream error with sk-secret123456' } }) };
+        }
+        const body = JSON.parse(String(opts.body || '{}'));
+        const userTxt = body.messages?.[1]?.content || '';
+        return {
+          status: 200,
+          headers: {},
+          text: JSON.stringify({ choices: [{ message: { content: `[AI润色] ${userTxt}` } }] }),
+        };
+      }
+      throw new Error(`Unexpected URL: ${urlStr}`);
+    };
+
+    const translator = createThoughtTranslator({
+      configDir: cfgDir,
+      getProxyUrl: async () => 'http://127.0.0.1:7897',
+      httpRequestImpl: fakeHttp,
+    });
+
+    // Paragraph 1 translates via GTX
+    const r1 = await translator.translate('First paragraph checks `settings.mjs`.', { thoughtTranslateMode: 'machine' });
+    assert.equal(r1.ok, true);
+    assert.equal(r1.route, 'gtx');
+    assert.match(r1.translated, /\[GTX译\]/);
+    assert.match(r1.translated, /`settings\.mjs`/);
+    assert.equal(gtxCalls, 1);
+
+    // Growing live thought appends Paragraph 2 -> Paragraph 1 hits paraCache, ONLY Paragraph 2 calls GTX
+    const r2 = await translator.translate(
+      'First paragraph checks `settings.mjs`.\n\nSecond paragraph inspects `injector.mjs`.',
+      { thoughtTranslateMode: 'machine' },
+    );
+    assert.equal(r2.ok, true);
+    assert.equal(gtxCalls, 2);
+    assert.match(r2.translated, /`injector\.mjs`/);
+
+    // GTX 429 triggers automatic fallback to Bing
+    forceGtx429 = true;
+    const r3 = await translator.translate('Third paragraph hits rate limit on GTX.', { thoughtTranslateMode: 'machine' });
+    assert.equal(r3.ok, true);
+    assert.equal(r3.route, 'bing');
+    assert.equal(bingCalls, 1);
+    assert.match(r3.translated, /\[Bing译\]/);
+
+    // AI mode with secure key storage
+    const stAfterKey = translator.saveApiKey('sk-secret1234567890');
+    assert.equal(stAfterKey.hasApiKey, true);
+    assert.ok(!stAfterKey.apiKeyPreview.includes('secret123456'));
+    const aiSettings = {
+      thoughtTranslateMode: 'ai',
+      thoughtTranslateAiBaseUrl: 'https://api.deepseek.com/v1',
+      thoughtTranslateAiModel: 'deepseek-chat',
+      thoughtTranslateAiStyle: 'technical',
+      thoughtTranslateAiFallback: true,
+    };
+    const rAi = await translator.translate('Fourth paragraph should be polished by AI model.', aiSettings);
+    assert.equal(rAi.ok, true);
+    assert.equal(rAi.engine, 'ai');
+    assert.equal(rAi.route, 'deepseek-chat');
+    assert.equal(aiCalls, 1);
+    assert.match(rAi.translated, /\[AI润色\]/);
+
+    // AI failure automatically falls back to free machine translate & redacts API key from reason
+    forceAi500 = true;
+    forceGtx429 = false;
+    translator.clearCache();
+    const rFb = await translator.translate('Fifth paragraph triggers AI error and falls back cleanly.', aiSettings);
+    assert.equal(rFb.ok, true);
+    assert.equal(rFb.fallback, true);
+    assert.equal(rFb.engine, 'machine');
+    assert.ok(!rFb.fallbackReason.includes('sk-secret123456'));
+
+    // 4. Settings store persists all thoughtTranslate* keys
+    const store = createSettingsStore(join(cfgDir, 'settings.json'));
+    const updated = store.update({
+      thoughtTranslateMode: 'ai',
+      thoughtTranslateView: 'bilingual',
+      thoughtTranslateTargetLang: 'zh-TW',
+      thoughtTranslateAiBaseUrl: 'https://api.deepseek.com/v1',
+      thoughtTranslateAiModel: 'deepseek-chat',
+      thoughtTranslateAiStyle: 'concise',
+      thoughtTranslateAiFallback: false,
+    });
+    assert.equal(updated.thoughtTranslateMode, 'ai');
+    assert.equal(updated.thoughtTranslateView, 'bilingual');
+    assert.equal(updated.thoughtTranslateTargetLang, 'zh-TW');
+    assert.equal(updated.thoughtTranslateAiStyle, 'concise');
+    assert.equal(updated.thoughtTranslateAiFallback, false);
+
+    // 5. Telemetry full thought extraction no longer truncates at 600 chars
+    const { DatabaseSync } = await import('node:sqlite');
+    const encodeVarint = n => {
+      const out = [];
+      let v = n >>> 0;
+      while (v >= 0x80) { out.push((v & 0x7f) | 0x80); v >>>= 7; }
+      out.push(v);
+      return Buffer.from(out);
+    };
+    const pbBytesLocal = (fieldNum, val) => {
+      const buf = Buffer.isBuffer(val) ? val : Buffer.from(String(val), 'utf8');
+      return Buffer.concat([encodeVarint((fieldNum << 3) | 2), encodeVarint(buf.length), buf]);
+    };
+    const convDir = join(cfgDir, 'conversations');
+    mkdirSync(convDir, { recursive: true });
+    const db = new DatabaseSync(join(convDir, 'conv-long-thought.db'));
+    db.exec('CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB, step_payload BLOB)');
+    db.exec('CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB)');
+    const longThought = 'A'.repeat(2200) + ' END_MARKER_FULL_THOUGHT';
+    const thoughtPayload = pbBytesLocal(20, pbBytesLocal(3, longThought));
+    db.prepare('INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, ?, ?, ?, ?)').run(0, 14, 3, Buffer.alloc(0), Buffer.alloc(0));
+    db.prepare('INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, ?, ?, ?, ?)').run(1, 15, 2, Buffer.alloc(0), thoughtPayload);
+    db.close();
+    const tEngine = createTelemetryEngine({ conversationDirs: [convDir] });
+    const metrics = tEngine.getConversationMetrics('conv-long-thought');
+    assert.ok(metrics.activity.thoughtText.length > 2200);
+    assert.match(metrics.activity.thoughtText, /END_MARKER_FULL_THOUGHT/);
+
+    // 6. Sidebar UI HTML & JS syntax and controls
+    const html = createSidebarHtml();
+    assert.match(html, /id="cardThoughtTranslate"/);
+    assert.match(html, /id="segThoughtTrMode"/);
+    assert.match(html, /id="segThoughtTrView"/);
+    assert.match(html, /id="btnThoughtTrFetchModels"/);
+    assert.match(html, /id="selThoughtTrModelList"/);
+    assert.doesNotThrow(() => new Function(createSidebarScript()));
+
+    // 7. listModels strips Gemini `models/` prefix and filters non-chat image/tts/embedding models
+    const gmTranslator = createThoughtTranslator({
+      configDir: cfgDir,
+      httpRequestImpl: async urlStr => {
+        if (urlStr === 'https://generativelanguage.googleapis.com/v1beta/openai/models') {
+          return {
+            status: 200,
+            headers: {},
+            text: JSON.stringify({
+              data: [
+                { id: 'models/gemini-3.1-flash-lite' },
+                { id: 'models/gemini-3-flash-preview' },
+                { id: 'models/gemini-2.5-flash-image' },
+                { id: 'models/gemini-2.5-flash-preview-tts' },
+                { id: 'models/embedding-001' },
+              ],
+            }),
+          };
+        }
+        throw new Error(`Unexpected URL: ${urlStr}`);
+      },
+    });
+    const listed = await gmTranslator.listModels({
+      thoughtTranslateAiBaseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    });
+    assert.equal(listed.ok, true);
+    assert.deepEqual(listed.models.map(m => m.id), ['gemini-3-flash-preview', 'gemini-3.1-flash-lite']);
+
+    // 8. Per-BaseURL independent API keys + reasoning_effort minimal with automatic 400 retry + parallel AI blocks
+    const multiDir = mkdtempSync(join(tmpdir(), 'agy-thought-multi-'));
+    try {
+      let sentAuths = [];
+      let effortAttempts = [];
+      let activeConcurrent = 0;
+      let peakConcurrent = 0;
+      const mt2 = createThoughtTranslator({
+        configDir: multiDir,
+        httpRequestImpl: async (urlStr, opts = {}) => {
+          sentAuths.push({ url: urlStr, auth: opts.headers?.Authorization || '' });
+          const body = JSON.parse(String(opts.body || '{}'));
+          effortAttempts.push(body.reasoning_effort ?? null);
+          // Simulate Gemini rejecting reasoning_effort on first call -> automatic 400 retry without it
+          if (urlStr.includes('generativelanguage.googleapis.com') && body.reasoning_effort === 'minimal' && effortAttempts.length === 1) {
+            return { status: 400, headers: {}, text: JSON.stringify({ error: { message: 'unsupported reasoning_effort' } }) };
+          }
+          activeConcurrent++;
+          peakConcurrent = Math.max(peakConcurrent, activeConcurrent);
+          await new Promise(r => setTimeout(r, 15));
+          activeConcurrent--;
+          return {
+            status: 200,
+            headers: {},
+            text: JSON.stringify({ choices: [{ message: { content: `[OK] ${body.messages?.[1]?.content?.slice(0, 12)}` } }] }),
+          };
+        },
+      });
+      mt2.saveApiKey('AQ.GeminiKey1234567890', 'https://generativelanguage.googleapis.com/v1beta/openai');
+      mt2.saveApiKey('sk-DeepSeekKey1234567890', 'https://api.deepseek.com/v1');
+      const pubGm = mt2.getPublicStatus({ thoughtTranslateAiBaseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai' });
+      const pubDs = mt2.getPublicStatus({ thoughtTranslateAiBaseUrl: 'https://api.deepseek.com/v1' });
+      assert.equal(pubGm.savedKeyCount, 2);
+      assert.match(pubGm.apiKeyPreview, /^AQ\.G.*7890$/);
+      assert.match(pubDs.apiKeyPreview, /^sk-D.*7890$/);
+
+      // Gemini auto-retries on 400 without reasoning_effort and uses Gemini key
+      const gRes = await mt2.translate('Translate this thought using Gemini endpoint.', {
+        thoughtTranslateMode: 'ai',
+        thoughtTranslateAiBaseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+        thoughtTranslateAiModel: 'gemini-3.5-flash-lite',
+        thoughtTranslateAiDisableThinking: true,
+        thoughtTranslateAiFallback: false,
+      });
+      assert.equal(gRes.ok, true);
+      assert.equal(sentAuths[0].auth, 'Bearer AQ.GeminiKey1234567890');
+      assert.deepEqual(effortAttempts, ['minimal', null]);
+
+      // DeepSeek uses its own independent key and processes multiple 3200+ char blocks concurrently
+      const bigPara = 'This is an English reasoning paragraph about system design. '.repeat(60);
+      const multiBlockText = `${bigPara}\n\n${bigPara}\n\n${bigPara}`;
+      const dRes = await mt2.translate(multiBlockText, {
+        thoughtTranslateMode: 'ai',
+        thoughtTranslateAiBaseUrl: 'https://api.deepseek.com/v1',
+        thoughtTranslateAiModel: 'deepseek-chat',
+        thoughtTranslateAiFallback: false,
+      });
+      assert.equal(dRes.ok, true);
+      assert.ok(sentAuths.some(a => a.url.includes('deepseek.com') && a.auth === 'Bearer sk-DeepSeekKey1234567890'));
+      assert.ok(peakConcurrent >= 2, `Expected concurrent AI block translation, got peak=${peakConcurrent}`);
+    } finally {
+      try { rmSync(multiDir, { recursive: true, force: true }); } catch {}
+    }
+
+    // 9. New settings fields persist cleanly & telemetry returns thoughtSteps array
+    const s2 = store.update({
+      thoughtTranslateScope: 'both',
+      thoughtTranslateStreamPolicy: 'settled',
+      thoughtTranslateKeepAfterDone: false,
+      thoughtTranslateAiDisableThinking: false,
+    });
+    assert.equal(s2.thoughtTranslateScope, 'both');
+    assert.equal(s2.thoughtTranslateStreamPolicy, 'settled');
+    assert.equal(s2.thoughtTranslateKeepAfterDone, false);
+    assert.equal(s2.thoughtTranslateAiDisableThinking, false);
+    assert.match(html, /id="segThoughtTrScope"/);
+    assert.ok(Array.isArray(metrics.activity.thoughtSteps));
+    assert.equal(metrics.activity.thoughtSteps.length, 1);
+    assert.ok(metrics.activity.turnKey.length > 0);
+  } finally {
+    try { rmSync(cfgDir, { recursive: true, force: true }); } catch {}
+  }
+});

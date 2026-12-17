@@ -986,6 +986,100 @@ function renderSettingsAndWallpapers(data) {
     b.classList.toggle('active', b.dataset.cap === (s.compactCapsule || 'auto'));
   }
 
+  // Live Thought Chain Translator Controls
+  const trMode = s.thoughtTranslateMode || 'off';
+  const trScope = s.thoughtTranslateScope || 'live';
+  const trView = s.thoughtTranslateView || 'translated';
+  const trStream = s.thoughtTranslateStreamPolicy || 'hybrid';
+  const trLang = s.thoughtTranslateTargetLang || 'zh-CN';
+  const trStyle = s.thoughtTranslateAiStyle || 'technical';
+  const trBadge = document.getElementById('thoughtTrStatusBadge');
+  if (trBadge) {
+    trBadge.textContent = trMode === 'ai' ? 'AI 润色' : trMode === 'machine' ? '免费机翻' : '已关闭';
+    trBadge.className = 'badge ' + (trMode === 'off' ? '' : 'ok');
+  }
+  for (const b of document.querySelectorAll('#segThoughtTrScope button')) {
+    b.classList.toggle('active', b.dataset.trscope === trScope);
+  }
+  for (const b of document.querySelectorAll('#segThoughtTrMode button')) {
+    b.classList.toggle('active', b.dataset.trmode === trMode);
+  }
+  for (const b of document.querySelectorAll('#segThoughtTrView button')) {
+    b.classList.toggle('active', b.dataset.trview === trView);
+  }
+  for (const b of document.querySelectorAll('#segThoughtTrStreamPolicy button')) {
+    b.classList.toggle('active', b.dataset.trstream === trStream);
+  }
+  for (const b of document.querySelectorAll('#segThoughtTrStyle button')) {
+    b.classList.toggle('active', b.dataset.trstyle === trStyle);
+  }
+  const selTrLang = document.getElementById('selThoughtTrLang');
+  if (selTrLang && document.activeElement !== selTrLang) selTrLang.value = trLang;
+  const chkTrKeep = document.getElementById('chkThoughtTrKeepAfterDone');
+  if (chkTrKeep) chkTrKeep.checked = s.thoughtTranslateKeepAfterDone !== false;
+  const chkTrNoThink = document.getElementById('chkThoughtTrDisableThinking');
+  if (chkTrNoThink) chkTrNoThink.checked = s.thoughtTranslateAiDisableThinking !== false;
+  const chkTrFb = document.getElementById('chkThoughtTrFallback');
+  if (chkTrFb) chkTrFb.checked = s.thoughtTranslateAiFallback !== false;
+  const inpTrUrl = document.getElementById('inpThoughtTrBaseUrl');
+  const inpTrModel = document.getElementById('inpThoughtTrModel');
+  const isTrDirty = Boolean(document.getElementById('cardThoughtTranslate')?.dataset?.dirty === '1');
+  if (!isTrDirty) {
+    if (inpTrUrl && document.activeElement !== inpTrUrl) inpTrUrl.value = s.thoughtTranslateAiBaseUrl || '';
+    if (inpTrModel && document.activeElement !== inpTrModel) inpTrModel.value = s.thoughtTranslateAiModel || '';
+  }
+  const trConnWrap = document.getElementById('thoughtTrConnWrap');
+  const selTrConn = document.getElementById('selThoughtTrConn');
+  const apiConns = Array.isArray(s.extSubagentApiConnections) ? s.extSubagentApiConnections : [];
+  if (trConnWrap && selTrConn) {
+    if (apiConns.length > 0) {
+      trConnWrap.style.display = 'flex';
+      if (document.activeElement !== selTrConn) {
+        const prev = s.thoughtTranslateAiConnId || '';
+        selTrConn.innerHTML = '<option value="">独立填写下方地址与密钥</option>';
+        for (const c of apiConns) {
+          const opt = document.createElement('option');
+          opt.value = c.id;
+          opt.textContent = (c.name || c.id) + ' (' + c.baseUrl + ')';
+          selTrConn.appendChild(opt);
+        }
+        selTrConn.value = prev;
+      }
+    } else {
+      trConnWrap.style.display = 'none';
+    }
+  }
+  const trStatus = data.thoughtTranslate || {};
+  const updateTrKeyHintForUrl = rawUrl => {
+    const keyHint = document.getElementById('thoughtTrKeyHint');
+    if (!keyHint) return;
+    const norm = String(rawUrl || '').trim().replace(/\\/+$/, '').toLowerCase();
+    const byUrl = trStatus.keyPreviewsByBaseUrl || {};
+    const matchedPreview = norm && byUrl[norm] ? byUrl[norm] : '';
+    const savedCnt = Number(trStatus.savedKeyCount) || 0;
+    const cntSuffix = savedCnt > 1 ? ('（共已存 ' + savedCnt + ' 个接口密钥）') : '';
+    if (s.thoughtTranslateAiConnId && !isTrDirty) {
+      keyHint.textContent = '🔑 当前复用外部子代理连接「' + s.thoughtTranslateAiConnId + '」的密钥';
+    } else if (matchedPreview) {
+      keyHint.textContent = '🔑 当前接口已存密钥：' + matchedPreview + cntSuffix;
+    } else if (!norm && trStatus.hasApiKey) {
+      keyHint.textContent = '🔑 已保存独立密钥：' + (trStatus.apiKeyPreview || '••••') + cntSuffix;
+    } else if (norm && Object.keys(byUrl).length === 0 && trStatus.hasLegacyApiKey) {
+      keyHint.textContent = '🔑 当前接口已存密钥：' + (trStatus.legacyApiKeyPreview || '••••');
+    } else {
+      keyHint.textContent = '🔑 当前接口未保存密钥（本地 Ollama 可免填）' + cntSuffix;
+    }
+  };
+  updateTrKeyHintForUrl(inpTrUrl ? inpTrUrl.value : (s.thoughtTranslateAiBaseUrl || ''));
+  const cacheHint = document.getElementById('thoughtTrCacheHint');
+  if (cacheHint) {
+    cacheHint.textContent = '📦 内存译文缓存：' + (trStatus.fullCacheSize || 0) + ' 条 / ' + (trStatus.paraCacheSize || 0) + ' 段（仅存内存、上限 240 条，重启自动清零）';
+  }
+  const aiDetails = document.getElementById('thoughtTrAiDetails');
+  if (aiDetails && trMode === 'ai' && !aiDetails.dataset.userTouched) {
+    aiDetails.open = true;
+  }
+
   // Presets
   const pGrid = document.getElementById('presetGrid');
   pGrid.innerHTML = '';
@@ -2194,6 +2288,352 @@ for (const b of document.querySelectorAll('#segCapsule button')) {
     await post('/api/settings', { compactCapsule: b.dataset.cap });
     lastWallpaperSig = '';
     await refresh(false);
+  };
+}
+
+// Live Thought Chain Translation Controls
+const THOUGHT_TR_PRESETS = {
+  gemini: { baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-3.5-flash-lite' },
+  deepseek: { baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
+  siliconflow: { baseUrl: 'https://api.siliconflow.cn/v1', model: 'Qwen/Qwen2.5-7B-Instruct' },
+  openai: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
+  openrouter: { baseUrl: 'https://openrouter.ai/api/v1', model: 'google/gemini-2.5-flash' },
+  ollama: { baseUrl: 'http://127.0.0.1:11434/v1', model: 'qwen2.5:7b' },
+};
+const thoughtAiDetailsEl = document.getElementById('thoughtTrAiDetails');
+if (thoughtAiDetailsEl) {
+  thoughtAiDetailsEl.addEventListener('toggle', () => { thoughtAiDetailsEl.dataset.userTouched = '1'; });
+}
+for (const b of document.querySelectorAll('#segThoughtTrScope button')) {
+  b.onclick = async () => {
+    await post('/api/thought-translate/config', { thoughtTranslateScope: b.dataset.trscope });
+    await refresh(false);
+  };
+}
+for (const b of document.querySelectorAll('#segThoughtTrMode button')) {
+  b.onclick = async () => {
+    const mode = b.dataset.trmode;
+    const patch = { thoughtTranslateMode: mode };
+    if (mode !== 'off' && (latestData?.settings?.thoughtTranslateView === 'raw')) {
+      patch.thoughtTranslateView = 'translated';
+    }
+    if (mode === 'ai' && thoughtAiDetailsEl) thoughtAiDetailsEl.open = true;
+    await post('/api/thought-translate/config', patch);
+    await refresh(false);
+  };
+}
+for (const b of document.querySelectorAll('#segThoughtTrView button')) {
+  b.onclick = async () => {
+    await post('/api/thought-translate/config', { thoughtTranslateView: b.dataset.trview });
+    await refresh(false);
+  };
+}
+for (const b of document.querySelectorAll('#segThoughtTrStyle button')) {
+  b.onclick = async () => {
+    await post('/api/thought-translate/config', { thoughtTranslateAiStyle: b.dataset.trstyle });
+    await refresh(false);
+  };
+}
+const selTrLangEl = document.getElementById('selThoughtTrLang');
+if (selTrLangEl) {
+  selTrLangEl.onchange = async () => {
+    await post('/api/thought-translate/config', { thoughtTranslateTargetLang: selTrLangEl.value });
+    await refresh(false);
+  };
+}
+const selTrConnEl = document.getElementById('selThoughtTrConn');
+if (selTrConnEl) {
+  selTrConnEl.onchange = async () => {
+    const connId = selTrConnEl.value;
+    const patch = { thoughtTranslateAiConnId: connId };
+    if (connId) {
+      const conns = latestData?.settings?.extSubagentApiConnections || [];
+      const found = conns.find(c => c.id === connId);
+      if (found) {
+        patch.thoughtTranslateAiBaseUrl = found.baseUrl || '';
+        if (found.models?.[0]?.id) patch.thoughtTranslateAiModel = found.models[0].id;
+      }
+    }
+    await post('/api/thought-translate/config', patch);
+    await refresh(false);
+  };
+}
+const chkTrFbEl = document.getElementById('chkThoughtTrFallback');
+if (chkTrFbEl) {
+  chkTrFbEl.onchange = async () => {
+    await post('/api/thought-translate/config', { thoughtTranslateAiFallback: chkTrFbEl.checked });
+    await refresh(false);
+  };
+}
+const setThoughtTrDirty = dirty => {
+  const card = document.getElementById('cardThoughtTranslate');
+  const hint = document.getElementById('thoughtTrDirtyHint');
+  if (card) card.dataset.dirty = dirty ? '1' : '';
+  if (hint) hint.style.display = dirty ? 'block' : 'none';
+};
+const refreshThoughtTrKeyHintLocal = () => {
+  const u = document.getElementById('inpThoughtTrBaseUrl');
+  const keyHint = document.getElementById('thoughtTrKeyHint');
+  if (!keyHint) return;
+  const trStatus = latestData?.thoughtTranslate || {};
+  const byUrl = trStatus.keyPreviewsByBaseUrl || {};
+  const norm = String(u ? u.value : '').trim().replace(/\\/+$/, '').toLowerCase();
+  const matched = norm && byUrl[norm] ? byUrl[norm] : '';
+  const savedCnt = Number(trStatus.savedKeyCount) || 0;
+  const cntSuffix = savedCnt > 1 ? ('（共已存 ' + savedCnt + ' 个接口密钥）') : '';
+  if (matched) {
+    keyHint.textContent = '🔑 当前接口已存密钥：' + matched + cntSuffix;
+  } else {
+    keyHint.textContent = '🔑 当前接口未保存密钥（本地 Ollama 可免填）' + cntSuffix;
+  }
+};
+for (const b of document.querySelectorAll('#segThoughtTrStreamPolicy button')) {
+  b.onclick = async () => {
+    await post('/api/thought-translate/config', { thoughtTranslateStreamPolicy: b.dataset.trstream });
+    await refresh(false);
+  };
+}
+const chkTrKeepEl = document.getElementById('chkThoughtTrKeepAfterDone');
+if (chkTrKeepEl) {
+  chkTrKeepEl.onchange = async () => {
+    await post('/api/thought-translate/config', { thoughtTranslateKeepAfterDone: chkTrKeepEl.checked });
+    await refresh(false);
+  };
+}
+const chkTrNoThinkEl = document.getElementById('chkThoughtTrDisableThinking');
+if (chkTrNoThinkEl) {
+  chkTrNoThinkEl.onchange = async () => {
+    await post('/api/thought-translate/config', { thoughtTranslateAiDisableThinking: chkTrNoThinkEl.checked });
+    await refresh(false);
+  };
+}
+for (const id of ['inpThoughtTrBaseUrl', 'inpThoughtTrModel', 'inpThoughtTrApiKey']) {
+  const el = document.getElementById(id);
+  if (el) {
+    el.addEventListener('input', () => {
+      setThoughtTrDirty(true);
+      if (id === 'inpThoughtTrBaseUrl') refreshThoughtTrKeyHintLocal();
+    });
+  }
+}
+for (const b of document.querySelectorAll('#thoughtTrPresets button[data-trpreset]')) {
+  b.onclick = () => {
+    const p = THOUGHT_TR_PRESETS[b.dataset.trpreset];
+    if (!p) return;
+    const u = document.getElementById('inpThoughtTrBaseUrl');
+    const m = document.getElementById('inpThoughtTrModel');
+    const sc = document.getElementById('selThoughtTrConn');
+    if (sc) sc.value = '';
+    if (u) u.value = p.baseUrl;
+    if (m) m.value = p.model;
+    setThoughtTrDirty(true);
+    refreshThoughtTrKeyHintLocal();
+  };
+}
+const btnTrSave = document.getElementById('btnThoughtTrSave');
+if (btnTrSave) {
+  btnTrSave.onclick = async () => {
+    const u = document.getElementById('inpThoughtTrBaseUrl');
+    const m = document.getElementById('inpThoughtTrModel');
+    const k = document.getElementById('inpThoughtTrApiKey');
+    const sc = document.getElementById('selThoughtTrConn');
+    const out = document.getElementById('thoughtTrTestOut');
+    btnTrSave.disabled = true;
+    try {
+      await post('/api/thought-translate/config', {
+        thoughtTranslateAiConnId: sc ? sc.value : '',
+        thoughtTranslateAiBaseUrl: u ? u.value.trim() : '',
+        thoughtTranslateAiModel: m ? m.value.trim() : '',
+        ...(k && k.value.trim() ? { apiKey: k.value.trim() } : {}),
+      });
+      if (k) k.value = '';
+      setThoughtTrDirty(false);
+      if (out) {
+        out.style.display = 'block';
+        out.style.color = 'var(--agy-ok)';
+        out.textContent = '✓ 已保存 AI 思考翻译配置';
+      }
+      await refresh(false);
+    } finally {
+      btnTrSave.disabled = false;
+    }
+  };
+}
+const btnTrClearKey = document.getElementById('btnThoughtTrClearKey');
+if (btnTrClearKey) {
+  btnTrClearKey.onclick = async () => {
+    const k = document.getElementById('inpThoughtTrApiKey');
+    const u = document.getElementById('inpThoughtTrBaseUrl');
+    if (k) k.value = '';
+    await post('/api/thought-translate/config', {
+      clearApiKey: true,
+      baseUrl: u ? u.value.trim() : '',
+    });
+    await refresh(false);
+  };
+}
+const btnTrClearCache = document.getElementById('btnThoughtTrClearCache');
+if (btnTrClearCache) {
+  btnTrClearCache.onclick = async () => {
+    await post('/api/thought-translate/clear-cache', {});
+    const out = document.getElementById('thoughtTrTestOut');
+    if (out) {
+      out.style.display = 'block';
+      out.style.color = 'var(--agy-text-sub)';
+      out.textContent = '✓ 已清空服务端翻译缓存与通道冷却状态';
+    }
+    await refresh(false);
+  };
+}
+const btnTrTest = document.getElementById('btnThoughtTrTest');
+const selTrModelList = document.getElementById('selThoughtTrModelList');
+const btnTrFetchModels = document.getElementById('btnThoughtTrFetchModels');
+const populateThoughtTrModelDropdown = (models, currentModelId = '') => {
+  if (!selTrModelList) return;
+  const list = Array.isArray(models) ? models : [];
+  if (!list.length) {
+    selTrModelList.style.display = 'none';
+    return;
+  }
+  const curId = String(currentModelId || '').trim();
+  selTrModelList.innerHTML = '';
+  const headOpt = document.createElement('option');
+  headOpt.value = '';
+  headOpt.textContent = '▾ 从已拉取的 ' + list.length + ' 个可用模型中选择…';
+  selTrModelList.appendChild(headOpt);
+  let matched = false;
+  for (const m of list) {
+    const id = typeof m === 'string' ? m : String(m?.id || '').trim();
+    if (!id) continue;
+    const name = typeof m === 'object' && m?.name && m.name !== id ? (id + ' (' + m.name + ')') : id;
+    const opt = document.createElement('option');
+    opt.value = id;
+    opt.textContent = name;
+    if (curId && id === curId) matched = true;
+    selTrModelList.appendChild(opt);
+  }
+  if (curId && !matched) {
+    const curOpt = document.createElement('option');
+    curOpt.value = curId;
+    curOpt.textContent = curId + ' (当前已填)';
+    selTrModelList.insertBefore(curOpt, selTrModelList.children[1] || null);
+  }
+  selTrModelList.value = curId || '';
+  selTrModelList.style.display = 'block';
+};
+if (selTrModelList) {
+  selTrModelList.onchange = async () => {
+    const picked = selTrModelList.value.trim();
+    if (!picked) return;
+    const mInp = document.getElementById('inpThoughtTrModel');
+    if (mInp) mInp.value = picked;
+    const u = document.getElementById('inpThoughtTrBaseUrl');
+    const sc = document.getElementById('selThoughtTrConn');
+    await post('/api/thought-translate/config', {
+      thoughtTranslateAiConnId: sc ? sc.value : '',
+      thoughtTranslateAiBaseUrl: u ? u.value.trim() : '',
+      thoughtTranslateAiModel: picked,
+    });
+    setThoughtTrDirty(false);
+    const out = document.getElementById('thoughtTrTestOut');
+    if (out) {
+      out.style.display = 'block';
+      out.style.color = 'var(--agy-ok)';
+      out.textContent = '✓ 已切换思考翻译模型：' + picked;
+    }
+    await refresh(false);
+  };
+}
+if (btnTrFetchModels) {
+  btnTrFetchModels.onclick = async () => {
+    const u = document.getElementById('inpThoughtTrBaseUrl');
+    const m = document.getElementById('inpThoughtTrModel');
+    const k = document.getElementById('inpThoughtTrApiKey');
+    const sc = document.getElementById('selThoughtTrConn');
+    const out = document.getElementById('thoughtTrTestOut');
+    const prevTxt = btnTrFetchModels.textContent;
+    btnTrFetchModels.disabled = true;
+    btnTrFetchModels.textContent = '拉取中…';
+    try {
+      const res = await post('/api/thought-translate/models', {
+        thoughtTranslateAiConnId: sc ? sc.value : '',
+        thoughtTranslateAiBaseUrl: u ? u.value.trim() : '',
+        ...(k && k.value.trim() ? { apiKey: k.value.trim() } : {}),
+      });
+      if (res?.ok && Array.isArray(res.models) && res.models.length > 0) {
+        const curModel = m ? m.value.trim() : '';
+        populateThoughtTrModelDropdown(res.models, curModel);
+        if (!curModel && m) {
+          m.value = res.models[0].id;
+          if (selTrModelList) selTrModelList.value = res.models[0].id;
+        }
+        if (out) {
+          out.style.display = 'block';
+          out.style.color = 'var(--agy-ok)';
+          out.textContent = '✓ 已拉取 ' + res.models.length + ' 个对话/翻译可用模型（共 ' + (res.totalRaw || res.models.length) + ' 个），请在下方下拉框直接点选';
+        }
+      } else {
+        if (out) {
+          out.style.display = 'block';
+          out.style.color = 'var(--agy-err)';
+          out.textContent = '✗ ' + (res?.error || '未获取到可用模型列表');
+        }
+      }
+    } catch (err) {
+      if (out) {
+        out.style.display = 'block';
+        out.style.color = 'var(--agy-err)';
+        out.textContent = '✗ 拉取异常：' + (err?.message || err);
+      }
+    } finally {
+      btnTrFetchModels.disabled = false;
+      btnTrFetchModels.textContent = prevTxt;
+    }
+  };
+}
+if (btnTrTest) {
+  btnTrTest.onclick = async () => {
+    const out = document.getElementById('thoughtTrTestOut');
+    const u = document.getElementById('inpThoughtTrBaseUrl');
+    const m = document.getElementById('inpThoughtTrModel');
+    const k = document.getElementById('inpThoughtTrApiKey');
+    const sc = document.getElementById('selThoughtTrConn');
+    btnTrTest.disabled = true;
+    if (out) {
+      out.style.display = 'block';
+      out.style.color = 'var(--agy-text-muted)';
+      out.textContent = '正在测试实时思维链翻译引擎…';
+    }
+    try {
+      const res = await post('/api/thought-translate/test', {
+        thoughtTranslateAiConnId: sc ? sc.value : undefined,
+        thoughtTranslateAiBaseUrl: u ? u.value.trim() : undefined,
+        thoughtTranslateAiModel: m ? m.value.trim() : undefined,
+        ...(k && k.value.trim() ? { apiKey: k.value.trim() } : {}),
+      });
+      if (k && k.value.trim()) k.value = '';
+      if (out) {
+        if (res?.ok) {
+          const engTxt = res.engine === 'ai' ? ('AI (' + (res.route || 'model') + ')') : ('机翻 (' + (res.route || 'gtx') + ')');
+          out.style.color = res.fallback ? 'var(--agy-warn)' : 'var(--agy-ok)';
+          out.textContent =
+            (res.fallback ? '⚠ AI 未就绪已降级：' + (res.fallbackReason || '') + '\\n' : '✓ 测试成功 · ') +
+            engTxt + ' · ' + (res.latencyMs || 0) + 'ms\\n' +
+            '译文示例：' + (res.translated || '');
+        } else {
+          out.style.color = 'var(--agy-err)';
+          out.textContent = '✗ 测试失败：' + (res?.error || '未知错误');
+        }
+      }
+      await refresh(false);
+    } catch (err) {
+      if (out) {
+        out.style.color = 'var(--agy-err)';
+        out.textContent = '✗ 请求异常：' + (err?.message || err);
+      }
+    } finally {
+      btnTrTest.disabled = false;
+    }
   };
 }
 for (const b of document.querySelectorAll('#segUiLang button')) {

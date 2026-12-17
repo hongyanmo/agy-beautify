@@ -8473,12 +8473,228 @@ function pageInstallBeautifyRuntime(
   let thoughtSig = '';
   let thoughtExpanded = false;
   let domWorkingSinceMs = 0;
+  let thoughtActiveTurnKey = '';
+  let thoughtDismissedTurnKey = '';
+  let thoughtSelectedStepIdx = -1; // -1 = follow latest thought step in turn
+  let thoughtFinalElapsedSec = 0;
+
+  // Live Thought Translation Runtime (Dual-Mode: Free Machine + OpenAI-compatible AI + Hybrid Streaming)
+  const thoughtTrCache = new Map();
+  let thoughtTrTimer = null;
+  let thoughtAiPolishTimer = null;
+  let thoughtTrInflight = false;
+  let thoughtTrReqSeq = 0;
+  let thoughtTrDesiredKey = '';
+  let thoughtTrDesiredText = '';
+  let thoughtTrDesiredMode = '';
+  let thoughtTrPendingPolishKey = '';
+  let thoughtTrPendingPolishText = '';
+  let thoughtLastRawLen = 0;
+  let thoughtTrState = {
+    key: '',
+    rawText: '',
+    translated: '',
+    engine: '',
+    route: '',
+    fallback: false,
+    fallbackReason: '',
+    skipped: false,
+    pending: false,
+    previewOnly: false,
+    error: '',
+    latencyMs: 0,
+  };
+
+  const clearThoughtTimers = () => {
+    if (thoughtTrTimer) { clearTimeout(thoughtTrTimer); thoughtTrTimer = null; }
+    if (thoughtAiPolishTimer) { clearTimeout(thoughtAiPolishTimer); thoughtAiPolishTimer = null; }
+  };
+
+  const resetThoughtTrState = () => {
+    clearThoughtTimers();
+    thoughtTrInflight = false;
+    thoughtTrReqSeq++;
+    thoughtTrDesiredKey = '';
+    thoughtTrDesiredText = '';
+    thoughtTrDesiredMode = '';
+    thoughtTrPendingPolishKey = '';
+    thoughtTrPendingPolishText = '';
+    thoughtLastRawLen = 0;
+    thoughtTrState = {
+      key: '',
+      rawText: '',
+      translated: '',
+      engine: '',
+      route: '',
+      fallback: false,
+      fallbackReason: '',
+      skipped: false,
+      pending: false,
+      previewOnly: false,
+      error: '',
+      latencyMs: 0,
+    };
+  };
 
   const disposeThoughtStream = () => {
     thoughtHost?.remove();
     thoughtHost = null;
     thoughtSig = '';
     domWorkingSinceMs = 0;
+    thoughtFinalElapsedSec = 0;
+    resetThoughtTrState();
+  };
+
+  const getThoughtTrConfigSig = (modeOverride = '') => {
+    const mode = modeOverride || settings.thoughtTranslateMode || 'off';
+    const lang = settings.thoughtTranslateTargetLang || 'zh-CN';
+    if (mode !== 'ai') return `${mode}|${lang}`;
+    return `${mode}|${lang}|${settings.thoughtTranslateAiConnId || ''}|${settings.thoughtTranslateAiBaseUrl || ''}|${settings.thoughtTranslateAiModel || ''}|${settings.thoughtTranslateAiStyle || 'technical'}|${settings.thoughtTranslateAiDisableThinking !== false ? 1 : 0}|${settings.thoughtTranslateAiFallback !== false ? 1 : 0}`;
+  };
+
+  const putThoughtTrCache = (key, entry) => {
+    if (thoughtTrCache.has(key)) thoughtTrCache.delete(key);
+    thoughtTrCache.set(key, entry);
+    while (thoughtTrCache.size > 120) {
+      const oldest = thoughtTrCache.keys().next().value;
+      if (oldest === undefined) break;
+      thoughtTrCache.delete(oldest);
+    }
+  };
+
+  const runThoughtTranslationNow = (force = false, modeOverride = '', isPreview = false) => {
+    if (disposed) return;
+    const text = thoughtTrDesiredText;
+    const baseMode = settings.thoughtTranslateMode || 'off';
+    const effectiveMode = modeOverride || thoughtTrDesiredMode || baseMode;
+    const key = `${getThoughtTrConfigSig(effectiveMode)}|${text}`;
+    if (!text || effectiveMode === 'off') return;
+    if (!force && thoughtTrInflight) return;
+
+    const mySeq = ++thoughtTrReqSeq;
+    thoughtTrInflight = true;
+    thoughtTrState = { ...thoughtTrState, pending: true, error: '' };
+    thoughtSig = '';
+    syncLiveThoughtChain();
+
+    invokeSidecarAsync({
+      action: 'translateThought',
+      text,
+      force,
+      ...(modeOverride ? { modeOverride } : {}),
+    }, 60000)
+      .then(res => {
+        if (disposed || mySeq !== thoughtTrReqSeq) return;
+        thoughtTrInflight = false;
+        if (res && res.ok) {
+          const entry = {
+            key,
+            rawText: text,
+            translated: String(res.translated || ''),
+            engine: String(res.engine || effectiveMode),
+            route: String(res.route || ''),
+            fallback: Boolean(res.fallback),
+            fallbackReason: String(res.fallbackReason || ''),
+            skipped: Boolean(res.skipped),
+            pending: false,
+            previewOnly: Boolean(isPreview && baseMode === 'ai' && effectiveMode === 'machine'),
+            error: '',
+            latencyMs: Number(res.latencyMs) || 0,
+          };
+          putThoughtTrCache(key, entry);
+          thoughtTrState = entry;
+        } else {
+          thoughtTrState = {
+            ...thoughtTrState,
+            pending: false,
+            error: String(res?.error || '思考翻译失败'),
+          };
+        }
+        thoughtSig = '';
+        syncLiveThoughtChain();
+        // If newer text arrived while in flight, immediately schedule it
+        if (thoughtTrDesiredKey && thoughtTrDesiredKey !== key && (settings.thoughtTranslateMode || 'off') !== 'off') {
+          scheduleThoughtTranslation({ force: false, modeOverride: thoughtTrDesiredMode, isPreview: thoughtTrDesiredMode === 'machine' && (settings.thoughtTranslateMode || 'off') === 'ai' });
+        } else if (thoughtTrPendingPolishKey && thoughtTrPendingPolishKey === `${getThoughtTrConfigSig('ai')}|${thoughtTrDesiredText}` && (settings.thoughtTranslateMode || 'off') === 'ai' && thoughtTrState.engine !== 'ai' && !thoughtTrState.skipped) {
+          // Polish was deferred because a preview request was in flight
+          const polishText = thoughtTrPendingPolishText;
+          thoughtTrPendingPolishKey = '';
+          thoughtTrPendingPolishText = '';
+          if (polishText === thoughtTrDesiredText) {
+            thoughtTrDesiredMode = 'ai';
+            thoughtTrDesiredKey = `${getThoughtTrConfigSig('ai')}|${polishText}`;
+            runThoughtTranslationNow(false, 'ai', false);
+          }
+        }
+      })
+      .catch(err => {
+        if (disposed || mySeq !== thoughtTrReqSeq) return;
+        thoughtTrInflight = false;
+        thoughtTrState = {
+          ...thoughtTrState,
+          pending: false,
+          error: String(err?.message || '思考翻译请求超时'),
+        };
+        thoughtSig = '';
+        syncLiveThoughtChain();
+      });
+  };
+
+  const scheduleThoughtTranslation = ({ force = false, modeOverride = '', isPreview = false, delayMs = -1 } = {}) => {
+    if (thoughtTrTimer) { clearTimeout(thoughtTrTimer); thoughtTrTimer = null; }
+    if (force) {
+      if (thoughtAiPolishTimer) { clearTimeout(thoughtAiPolishTimer); thoughtAiPolishTimer = null; }
+      runThoughtTranslationNow(true, modeOverride, isPreview);
+      return;
+    }
+    if (thoughtTrInflight) return;
+    const mode = modeOverride || settings.thoughtTranslateMode || 'off';
+    const hasPrev = Boolean(thoughtTrState.translated);
+    const delay = delayMs >= 0
+      ? delayMs
+      : (mode === 'ai' ? (hasPrev ? 1350 : 480) : (hasPrev ? 650 : 220));
+    thoughtTrTimer = setTimeout(() => {
+      thoughtTrTimer = null;
+      runThoughtTranslationNow(false, modeOverride, isPreview);
+    }, delay);
+  };
+
+  const scheduleHybridAiPolish = (text, delayMs = 2400) => {
+    if (thoughtAiPolishTimer) { clearTimeout(thoughtAiPolishTimer); thoughtAiPolishTimer = null; }
+    const aiKey = `${getThoughtTrConfigSig('ai')}|${text}`;
+    if (thoughtTrCache.has(aiKey)) return;
+    thoughtAiPolishTimer = setTimeout(() => {
+      thoughtAiPolishTimer = null;
+      if (disposed || (settings.thoughtTranslateMode || 'off') !== 'ai') return;
+      if (thoughtTrDesiredText !== text) return;
+      if (thoughtTrInflight) {
+        thoughtTrPendingPolishKey = aiKey;
+        thoughtTrPendingPolishText = text;
+        return;
+      }
+      thoughtTrDesiredMode = 'ai';
+      thoughtTrDesiredKey = aiKey;
+      runThoughtTranslationNow(false, 'ai', false);
+    }, delayMs);
+  };
+
+  const formatThoughtRichHtml = text => {
+    const raw = String(text || '');
+    if (!raw) return '';
+    const blocks = [];
+    const withBlocks = raw.replace(/```[^\r\n]*\r?\n?([\s\S]*?)```/g, (_, code) => {
+      const idx = blocks.push(`<pre class="t-pre"><code>${escHtml(String(code || '').replace(/\n$/, ''))}</code></pre>`) - 1;
+      return `\u0000BLK${idx}\u0000`;
+    });
+    const inlineCodes = [];
+    const withInline = withBlocks.replace(/`([^`\r\n]+)`/g, (_, code) => {
+      const idx = inlineCodes.push(`<code class="t-code">${escHtml(code)}</code>`) - 1;
+      return `\u0000INL${idx}\u0000`;
+    });
+    let html = escHtml(withInline).replace(/\*\*([^*\r\n]+)\*\*/g, '<strong>$1</strong>');
+    html = html.replace(/\u0000INL(\d+)\u0000/g, (_, i) => inlineCodes[Number(i)] || '');
+    html = html.replace(/\u0000BLK(\d+)\u0000/g, (_, i) => blocks[Number(i)] || '');
+    return html;
   };
 
   const findActiveWorkingTurn = () => {
@@ -8501,6 +8717,7 @@ function pageInstallBeautifyRuntime(
   };
 
   const syncLiveThoughtChain = () => {
+    syncNativeThoughtBlocks();
     if (disposed || settings.showLiveThoughtChain === false) {
       disposeThoughtStream();
       return;
@@ -8508,58 +8725,207 @@ function pageInstallBeautifyRuntime(
     const act = telemetry?.context?.activity || null;
     const { el: turnEl, domWorking } = findActiveWorkingTurn();
     const isWorking = Boolean(domWorking || act?.running);
-    if (!isWorking || !turnEl || !turnEl.isConnected) {
+    const turnKey = String(act?.turnKey || '');
+    const keepAfterDone = settings.thoughtTranslateKeepAfterDone !== false;
+    const allThoughtSteps = Array.isArray(act?.thoughtSteps) && act.thoughtSteps.length > 0
+      ? act.thoughtSteps
+      : (act?.thoughtText ? [{ idx: 0, seq: Math.max(1, Number(act?.thoughtCount) || 1), text: String(act.thoughtText) }] : []);
+
+    // New turn detection: clear dismissal & reset step selection back to latest
+    if (turnKey && turnKey !== thoughtActiveTurnKey) {
+      thoughtActiveTurnKey = turnKey;
+      thoughtSelectedStepIdx = -1;
+      thoughtFinalElapsedSec = 0;
+      if (isWorking) thoughtDismissedTurnKey = '';
+    } else if (isWorking && thoughtDismissedTurnKey && thoughtDismissedTurnKey === turnKey) {
+      thoughtDismissedTurnKey = '';
+    }
+
+    const canKeepCompleted = Boolean(
+      !isWorking
+      && keepAfterDone
+      && allThoughtSteps.length > 0
+      && (!turnKey || thoughtDismissedTurnKey !== turnKey),
+    );
+
+    if ((!isWorking && !canKeepCompleted) || !turnEl || !turnEl.isConnected) {
       disposeThoughtStream();
       return;
     }
 
     const now = Date.now();
-    if (!domWorkingSinceMs) domWorkingSinceMs = act?.startedAtMs || now;
-    const startedMs = act?.startedAtMs && act.startedAtMs > 0 ? act.startedAtMs : domWorkingSinceMs;
-    const elapsedSec = Math.max(0, Math.floor((now - startedMs) / 1000));
+    if (isWorking) {
+      if (!domWorkingSinceMs) domWorkingSinceMs = act?.startedAtMs || now;
+      const startedMs = act?.startedAtMs && act.startedAtMs > 0 ? act.startedAtMs : domWorkingSinceMs;
+      thoughtFinalElapsedSec = Math.max(0, Math.floor((now - startedMs) / 1000));
+    } else if (!thoughtFinalElapsedSec && act?.startedAtMs && act?.lastActivityMs && act.lastActivityMs >= act.startedAtMs) {
+      thoughtFinalElapsedSec = Math.max(0, Math.floor((act.lastActivityMs - act.startedAtMs) / 1000));
+    }
+    const elapsedSec = thoughtFinalElapsedSec;
     const lastActMs = act?.lastActivityMs && act.lastActivityMs > 0 ? act.lastActivityMs : now;
-    const idleSec = Math.max(0, Math.floor((now - lastActMs) / 1000));
+    const idleSec = isWorking ? Math.max(0, Math.floor((now - lastActMs) / 1000)) : 0;
+
+    // Resolve active thought segment (follow latest or user-selected earlier step)
+    const stepTotal = allThoughtSteps.length;
+    const clampedIdx = (thoughtSelectedStepIdx >= 0 && thoughtSelectedStepIdx < stepTotal)
+      ? thoughtSelectedStepIdx
+      : (stepTotal - 1);
+    const activeStepObj = stepTotal > 0 ? allThoughtSteps[clampedIdx] : null;
+    const viewingHistoryStep = stepTotal > 1 && clampedIdx < stepTotal - 1;
+    const rawThought = String(activeStepObj?.text || act?.thoughtText || '').trim();
+    const thoughtCount = Math.max(stepTotal, Number(act?.thoughtCount) || 0);
 
     const dark = isDarkTheme();
     const glassStyle = settings.glassStyle || 'liquid';
     const isSolid = glassStyle === 'solid';
-    const phase = act?.phase && act.phase !== 'idle' ? act.phase : 'thinking';
+    const phase = act?.phase && act.phase !== 'idle' ? act.phase : (isWorking ? 'thinking' : 'done');
     const domFocusTxt = (turnEl.querySelector('[data-testid="tool-group-collapsible"]')?.textContent || '')
       .replace(/\d+\s*[ms](?:\s*\d+\s*s)?\s*$/i, '')
       .trim();
 
-    let phaseTitle = '正在深度思考推理';
-    let phaseIcon = '✦';
-    if (phase === 'tool' && act?.activeTool?.label) {
-      phaseTitle = `正在执行：${act.activeTool.label}`;
-      phaseIcon = act.activeTool.icon || '⚡';
-    } else if (phase === 'responding') {
-      phaseTitle = '正在流式生成回复';
-      phaseIcon = '✍';
-    } else if (phase === 'connecting') {
-      phaseTitle = '正在连接模型并构建思维链';
-      phaseIcon = '⏳';
-    } else if (domFocusTxt && domFocusTxt.length > 2 && domFocusTxt.length < 100) {
-      phaseTitle = domFocusTxt;
-      phaseIcon = '✦';
+    let phaseTitle = isWorking ? '正在深度思考推理' : '本轮思考过程已完成（已保留译文）';
+    let phaseIcon = isWorking ? '✦' : '✓';
+    if (isWorking) {
+      if (phase === 'tool' && act?.activeTool?.label) {
+        phaseTitle = `正在执行：${act.activeTool.label}`;
+        phaseIcon = act.activeTool.icon || '⚡';
+      } else if (phase === 'responding') {
+        phaseTitle = '正在流式生成回复';
+        phaseIcon = '✍';
+      } else if (phase === 'connecting') {
+        phaseTitle = '正在连接模型并构建思维链';
+        phaseIcon = '⏳';
+      } else if (domFocusTxt && domFocusTxt.length > 2 && domFocusTxt.length < 100) {
+        phaseTitle = domFocusTxt;
+        phaseIcon = '✦';
+      }
     }
 
-    const rawThought = String(act?.thoughtText || '').trim();
-    const displayThought = rawThought
-      || (domFocusTxt ? `当前焦点：${domFocusTxt}` : '模型正在后台分析上下文并规划下一步操作，连接正常，请放心等待...');
-    const isLongThought = displayThought.length > 175;
-    const shownThought = (!thoughtExpanded && isLongThought) ? (displayThought.slice(0, 175) + '…') : displayThought;
+    const trScope = settings.thoughtTranslateScope || 'live';
+    const liveTrAllowed = trScope === 'live' || trScope === 'both';
+    const trMode = liveTrAllowed ? (settings.thoughtTranslateMode || 'off') : 'off';
+    const trView = settings.thoughtTranslateView || 'translated';
+    const streamPolicy = settings.thoughtTranslateStreamPolicy || 'hybrid';
+    const isFinalText = !isWorking || viewingHistoryStep;
+
+    if (rawThought && trMode !== 'off' && trView !== 'raw') {
+      const fullKey = `${getThoughtTrConfigSig(trMode)}|${rawThought}`;
+      const cachedFull = thoughtTrCache.get(fullKey);
+      if (cachedFull) {
+        thoughtTrDesiredKey = fullKey;
+        thoughtTrDesiredText = rawThought;
+        thoughtTrDesiredMode = trMode;
+        if (thoughtAiPolishTimer) { clearTimeout(thoughtAiPolishTimer); thoughtAiPolishTimer = null; }
+        if (thoughtTrState.key !== fullKey || thoughtTrState.pending || thoughtTrState.error) {
+          thoughtTrState = { ...cachedFull, pending: false, error: '' };
+        }
+      } else if (trMode === 'ai' && streamPolicy === 'hybrid' && !isFinalText) {
+        // Hybrid streaming: fast machine preview while growing, then AI polish after 2.4s settle or turn end
+        const mtKey = `${getThoughtTrConfigSig('machine')}|${rawThought}`;
+        const cachedMt = thoughtTrCache.get(mtKey);
+        if (cachedMt) {
+          if (thoughtTrState.key !== mtKey && thoughtTrState.key !== fullKey) {
+            thoughtTrState = { ...cachedMt, previewOnly: true, pending: false, error: '' };
+          }
+          thoughtTrDesiredText = rawThought;
+          thoughtTrDesiredMode = 'ai';
+          thoughtTrDesiredKey = fullKey;
+          scheduleHybridAiPolish(rawThought, 2400);
+        } else if (mtKey !== thoughtTrDesiredKey && fullKey !== thoughtTrDesiredKey) {
+          const keepsPrefix = Boolean(thoughtTrState.rawText && rawThought.startsWith(thoughtTrState.rawText.slice(0, Math.min(48, thoughtTrState.rawText.length))));
+          if (!keepsPrefix && !thoughtTrState.pending) {
+            thoughtTrState = { ...thoughtTrState, translated: '', rawText: '', skipped: false, fallback: false, fallbackReason: '', previewOnly: false, error: '' };
+          }
+          thoughtTrDesiredKey = mtKey;
+          thoughtTrDesiredText = rawThought;
+          thoughtTrDesiredMode = 'machine';
+          scheduleThoughtTranslation({ force: false, modeOverride: 'machine', isPreview: true });
+          scheduleHybridAiPolish(rawThought, 2400);
+        }
+      } else if (fullKey !== thoughtTrDesiredKey) {
+        const keepsPrefix = Boolean(thoughtTrState.rawText && rawThought.startsWith(thoughtTrState.rawText.slice(0, Math.min(48, thoughtTrState.rawText.length))));
+        if (!keepsPrefix && !thoughtTrState.pending) {
+          thoughtTrState = { ...thoughtTrState, translated: '', rawText: '', skipped: false, fallback: false, fallbackReason: '', previewOnly: false, error: '' };
+        }
+        thoughtTrDesiredKey = fullKey;
+        thoughtTrDesiredText = rawThought;
+        thoughtTrDesiredMode = trMode;
+        const delayMs = isFinalText
+          ? 80
+          : (streamPolicy === 'settled' ? 2200 : -1);
+        scheduleThoughtTranslation({ force: false, modeOverride: trMode, isPreview: false, delayMs });
+      }
+    } else if (!rawThought) {
+      if (thoughtTrDesiredKey) resetThoughtTrState();
+    }
+
+    const fallbackPlaceholder = domFocusTxt
+      ? `当前焦点：${domFocusTxt}`
+      : '模型正在后台分析上下文并规划下一步操作，连接正常，请放心等待...';
+
+    const hasTranslated = Boolean(rawThought && trMode !== 'off' && thoughtTrState.translated);
+    const isSyncingTail = Boolean(rawThought && trMode !== 'off' && trView !== 'raw' && (thoughtTrState.pending || (thoughtTrState.rawText && thoughtTrState.rawText !== rawThought)));
+    const effectiveView = trMode === 'off' ? 'raw' : trView;
+
+    let trBadgeTxt = '';
+    let trBadgeKind = 'info';
+    if (rawThought) {
+      if (trMode === 'off') {
+        trBadgeTxt = '译 · 关';
+        trBadgeKind = 'muted';
+      } else if (thoughtTrState.pending) {
+        trBadgeTxt = (trMode === 'ai' && thoughtTrDesiredMode !== 'machine') ? 'AI 润色中…' : '机翻中…';
+        trBadgeKind = 'busy';
+      } else if (thoughtTrState.error) {
+        trBadgeTxt = '翻译失败';
+        trBadgeKind = 'err';
+      } else if (thoughtTrState.skipped) {
+        trBadgeTxt = '原生中文';
+        trBadgeKind = 'muted';
+      } else if (thoughtTrState.previewOnly) {
+        trBadgeTxt = '机翻预览 · 待 AI 精修';
+        trBadgeKind = 'busy';
+      } else if (thoughtTrState.fallback) {
+        trBadgeTxt = '机翻降级';
+        trBadgeKind = 'warn';
+      } else if (hasTranslated) {
+        trBadgeTxt = thoughtTrState.engine === 'ai' ? '译 · AI' : `译 · ${thoughtTrState.route === 'bing' ? 'Bing' : '机翻'}`;
+        trBadgeKind = 'ok';
+      } else if (streamPolicy === 'settled' && !isFinalText) {
+        trBadgeTxt = '等待停顿再译';
+        trBadgeKind = 'muted';
+      }
+    }
+
     const steps = Array.isArray(act?.recentSteps) ? act.recentSteps.slice(-4) : [];
-    const heartbeatOk = idleSec < 45;
-    const heartbeatTxt = idleSec <= 4
-      ? '连接正常 · 刚刚活跃'
-      : heartbeatOk
-        ? `连接正常 · ${idleSec}s 前活跃`
-        : `深度推理中 · ${idleSec}s`;
+    const heartbeatOk = !isWorking || idleSec < 45;
+    const heartbeatTxt = !isWorking
+      ? '已完成'
+      : idleSec <= 4
+        ? '连接正常 · 刚刚活跃'
+        : heartbeatOk
+          ? `连接正常 · ${idleSec}s 前活跃`
+          : `深度推理中 · ${idleSec}s`;
 
     const skin = settings.themeSkin || 'default';
     const activeFont = getActiveFontPack();
-    const sig = `${getUiLang()}:${dark}:${skin}:${activeFont.key}:${settings.customFontFamily || ''}:${glassStyle}:${phaseTitle}:${shownThought}:${thoughtExpanded ? 1 : 0}:${elapsedSec}:${heartbeatTxt}:${steps.map(s => s.idx + ':' + s.status + ':' + s.label).join('|')}`;
+    const sig = [
+      getUiLang(), dark, skin, activeFont.key, settings.customFontFamily || '', glassStyle,
+      isWorking ? 1 : 0, phaseTitle, clampedIdx, stepTotal, rawThought.length, rawThought.slice(-80),
+      effectiveView, trMode, streamPolicy, trBadgeTxt, thoughtTrState.translated.length, thoughtTrState.translated.slice(-80),
+      thoughtTrState.error, thoughtTrState.fallbackReason, isSyncingTail ? 1 : 0, thoughtTrState.previewOnly ? 1 : 0,
+      thoughtExpanded ? 1 : 0, thoughtCount, elapsedSec, heartbeatTxt,
+      steps.map(s => s.idx + ':' + s.status + ':' + s.label).join('|'),
+    ].join('::');
+
+    let prevScrollTop = 0;
+    let wasNearBottom = true;
+    const prevScroller = thoughtHost?.shadowRoot?.querySelector?.('.t-scroll');
+    if (prevScroller) {
+      prevScrollTop = prevScroller.scrollTop;
+      wasNearBottom = (prevScroller.scrollHeight - prevScroller.scrollTop - prevScroller.clientHeight) < 30;
+    }
+
     if (!thoughtHost || !thoughtHost.isConnected || thoughtHost.parentElement !== turnEl) {
       thoughtHost?.remove();
       thoughtHost = document.createElement('div');
@@ -8600,21 +8966,73 @@ function pageInstallBeautifyRuntime(
           : (dark ? '0 8px 24px rgba(0,0,0,0.32), inset 0 1px 0 rgba(255,255,255,0.12)' : '0 6px 20px rgba(15,23,42,0.07), inset 0 1px 0 rgba(255,255,255,0.94)');
     const textMain = skin === 'pixel-art' ? '#d0f258' : skin === 'organic-biophilic' ? '#2c3623' : (dark ? '#e2e8f0' : '#0f172a');
     const textSub = skin === 'pixel-art' ? '#9bbc0f' : skin === 'organic-biophilic' ? '#465339' : (dark ? '#cbd5e1' : '#334155');
+    const textMuted = dark ? '#94a3b8' : '#64748b';
     const accent = skin === 'pixel-art' ? '#d8fb62' : skin === 'cyberpunk' ? '#00f5ff' : skin === 'organic-biophilic' ? '#3e5a2e' : (dark ? '#38bdf8' : '#0284c7');
     const okCol = skin === 'pixel-art' ? '#9bbc0f' : skin === 'organic-biophilic' ? '#3e6b3a' : (dark ? '#34d399' : '#059669');
     const warnCol = skin === 'pixel-art' ? '#e9e457' : (dark ? '#fbbf24' : '#d97706');
+    const errCol = dark ? '#f87171' : '#dc2626';
     const dotCol = heartbeatOk ? okCol : warnCol;
     const tBoxBg = skin === 'pixel-art' ? '#0f380f' : skin === 'organic-biophilic' ? 'rgba(212,228,193,0.34)' : (dark ? 'rgba(255,255,255,0.045)' : 'rgba(15,23,42,0.038)');
     const tBoxBd = skin === 'pixel-art' ? '#638a24' : skin === 'organic-biophilic' ? 'rgba(93,107,77,0.18)' : (dark ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.07)');
+    const codeBg = dark ? 'rgba(56,189,248,0.13)' : 'rgba(2,132,199,0.09)';
     const tFont = activeFont.ui;
+    const tMono = activeFont.mono || 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
 
-    const stepsHtml = steps.length
+    let bodyHtml = '';
+    if (!rawThought) {
+      bodyHtml = `<div class="t-text">${escHtml(fallbackPlaceholder)}</div>`;
+    } else if (effectiveView === 'raw') {
+      bodyHtml = `<div class="t-text">${formatThoughtRichHtml(rawThought)}</div>`;
+    } else if (effectiveView === 'bilingual') {
+      const trContent = hasTranslated
+        ? formatThoughtRichHtml(thoughtTrState.translated)
+        : `<span class="t-muted">${thoughtTrState.error ? '译文暂不可用，下方为原文' : '正在生成中文译文…'}</span>`;
+      bodyHtml = `
+        <div class="t-sec-lbl">译文${isSyncingTail ? ' · 同步最新内容中…' : ''}</div>
+        <div class="t-text">${trContent}</div>
+        <div class="t-div"></div>
+        <div class="t-sec-lbl">原文</div>
+        <div class="t-text t-raw-sub">${formatThoughtRichHtml(rawThought)}</div>
+      `;
+    } else {
+      if (hasTranslated) {
+        bodyHtml = `<div class="t-text">${formatThoughtRichHtml(thoughtTrState.translated)}</div>`
+          + (isSyncingTail ? '<div class="t-sync-hint">正在同步翻译最新思考内容…</div>' : '');
+      } else {
+        bodyHtml = `<div class="t-text">${formatThoughtRichHtml(rawThought)}</div>`
+          + (thoughtTrState.pending ? '<div class="t-sync-hint">正在翻译思考过程…</div>' : '');
+      }
+    }
+
+    const errBarHtml = thoughtTrState.error && trMode !== 'off' && effectiveView !== 'raw'
+      ? `<div class="tr-err"><span>⚠ ${escHtml(thoughtTrState.error)}</span><button type="button" class="lk" id="thRetry">↻ 重试</button></div>`
+      : (thoughtTrState.fallback && thoughtTrState.fallbackReason && effectiveView !== 'raw'
+        ? `<div class="tr-warn" title="${escHtml(thoughtTrState.fallbackReason)}">AI 转译未就绪，已自动降级免费机翻</div>`
+        : '');
+
+    const stepsHtml = steps.length && isWorking
       ? `<div class="st-list">${steps.map(st => {
           const runCls = st.status === 'running' ? ' run' : '';
           const mark = st.status === 'running' ? '<span class="spin">◌</span>' : '<span class="chk">✓</span>';
           return `<div class="st-item${runCls}">${mark}<span class="st-ic">${escHtml(st.icon || '•')}</span><span class="st-txt">${escHtml(st.label || '')}</span></div>`;
         }).join('')}</div>`
       : '';
+
+    const stepNavHtml = stepTotal > 1
+      ? `<span class="step-nav"><button type="button" class="sn-btn" id="thStepPrev"${clampedIdx <= 0 ? ' disabled' : ''} title="查看上一段思考">◀</button><span class="meta-len">第 ${clampedIdx + 1}/${stepTotal} 段</span><button type="button" class="sn-btn" id="thStepNext"${clampedIdx >= stepTotal - 1 ? ' disabled' : ''} title="查看下一段思考">▶</button></span>`
+      : '';
+    const metaLenTxt = rawThought ? `${rawThought.length.toLocaleString()} 字` : '';
+    const modeLabel = trMode === 'ai' ? 'AI 润色' : trMode === 'machine' ? '免费机翻' : '翻译关';
+
+    const trPillColor = trBadgeKind === 'ok'
+      ? okCol
+      : trBadgeKind === 'warn'
+        ? warnCol
+        : trBadgeKind === 'err'
+          ? errCol
+          : trBadgeKind === 'busy'
+            ? accent
+            : textMuted;
 
     const shadow = thoughtHost.shadowRoot;
     shadow.innerHTML = `
@@ -8636,14 +9054,20 @@ function pageInstallBeautifyRuntime(
         .pulse-wrap { position: relative; width: 9px; height: 9px; flex-shrink: 0; }
         .pulse-ring {
           position: absolute; inset: 0; border-radius: ${skin === 'pixel-art' ? '0px' : '50%'}; background: ${dotCol};
-          animation: agyPulse 1.6s ease-in-out infinite;
+          ${isWorking ? 'animation: agyPulse 1.6s ease-in-out infinite;' : 'opacity: 0.28;'}
         }
         .pulse-core { position: absolute; inset: 1.5px; border-radius: ${skin === 'pixel-art' ? '0px' : '50%'}; background: ${dotCol}; }
         .phase {
-          font-size: 12px; font-weight: 700; color: ${accent};
+          font-size: 12px; font-weight: 700; color: ${isWorking ? accent : okCol};
           overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
         }
-        .top-r { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
+        .top-r { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; flex-wrap: wrap; }
+        .tr-pill {
+          font-size: 10px; font-weight: 700; padding: 2px 7px; border-radius: ${skin === 'pixel-art' ? '0px' : '999px'};
+          color: ${trPillColor};
+          background: ${dark ? 'rgba(255,255,255,0.06)' : 'rgba(15,23,42,0.05)'};
+          border: 1px solid ${dark ? 'rgba(255,255,255,0.14)' : 'rgba(15,23,42,0.12)'};
+        }
         .hb-pill {
           font-size: 10.5px; font-weight: 600; font-variant-numeric: tabular-nums;
           padding: 2px 7px; border-radius: ${skin === 'pixel-art' ? '0px' : '999px'};
@@ -8652,19 +9076,56 @@ function pageInstallBeautifyRuntime(
           border: 1px solid ${skin === 'pixel-art' ? '#8bac0f' : heartbeatOk ? (dark ? 'rgba(52,211,153,0.35)' : 'rgba(5,150,105,0.28)') : (dark ? 'rgba(251,191,36,0.35)' : 'rgba(217,119,6,0.28)')};
         }
         .elap { font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums; color: ${textSub}; }
+        .close-btn {
+          border: 1px solid ${tBoxBd}; background: transparent; color: ${textMuted};
+          width: 20px; height: 20px; border-radius: 6px; cursor: pointer;
+          display: inline-grid; place-items: center; font-size: 11px; line-height: 1; padding: 0;
+        }
+        .close-btn:hover { color: ${textMain}; border-color: ${accent}; }
         .t-box {
           display: flex; align-items: flex-start; gap: 8px; margin-top: 8px;
-          padding: 7px 9px; border-radius: ${skin === 'pixel-art' ? '0px' : skin === 'cyberpunk' ? '5px' : '10px'};
+          padding: 8px 10px; border-radius: ${skin === 'pixel-art' ? '0px' : skin === 'cyberpunk' ? '5px' : '10px'};
           background: ${tBoxBg};
           border: 1px solid ${tBoxBd};
         }
         .t-star {
-          flex-shrink: 0; width: 20px; height: 20px; border-radius: 7px;
+          flex-shrink: 0; width: 20px; height: 20px; border-radius: 7px; margin-top: 1px;
           display: grid; place-items: center; font-size: 11px; font-weight: 800;
           color: ${accent}; background: ${dark ? 'rgba(56,189,248,0.14)' : 'rgba(2,132,199,0.1)'};
           border: 1px solid ${dark ? 'rgba(56,189,248,0.28)' : 'rgba(2,132,199,0.22)'};
         }
-        .t-body { flex: 1; min-width: 0; font-size: 12px; line-height: 1.55; color: ${textSub}; white-space: pre-wrap; word-break: break-word; }
+        .t-scroll {
+          flex: 1; min-width: 0;
+          max-height: ${thoughtExpanded ? '640px' : '240px'};
+          overflow-y: auto; padding-right: 4px;
+          scrollbar-width: thin;
+        }
+        .t-text { font-size: 12px; line-height: 1.62; color: ${textSub}; white-space: pre-wrap; word-break: break-word; }
+        .t-raw-sub { color: ${textMuted}; font-size: 11.5px; }
+        .t-muted { color: ${textMuted}; font-style: italic; }
+        .t-sec-lbl { font-size: 10px; font-weight: 700; color: ${accent}; letter-spacing: 0.02em; margin-bottom: 3px; opacity: 0.9; }
+        .t-div { height: 1px; background: ${tBoxBd}; margin: 8px 0; }
+        .t-sync-hint { font-size: 10.5px; color: ${accent}; margin-top: 5px; opacity: 0.85; }
+        .t-code {
+          font-family: ${tMono}; font-size: 11px; padding: 1px 4px; border-radius: 4px;
+          background: ${codeBg}; color: ${textMain};
+        }
+        .t-pre {
+          margin: 6px 0; padding: 6px 8px; border-radius: 7px; overflow-x: auto;
+          background: ${dark ? 'rgba(0,0,0,0.3)' : 'rgba(15,23,42,0.06)'};
+          border: 1px solid ${tBoxBd}; font-family: ${tMono}; font-size: 11px; line-height: 1.45;
+        }
+        .tr-err {
+          display: flex; align-items: center; justify-content: space-between; gap: 8px;
+          margin-top: 6px; padding: 4px 8px; border-radius: 7px; font-size: 11px;
+          color: ${errCol}; background: ${dark ? 'rgba(239,68,68,0.12)' : 'rgba(239,68,68,0.08)'};
+          border: 1px solid ${dark ? 'rgba(248,113,113,0.32)' : 'rgba(220,38,38,0.22)'};
+        }
+        .tr-warn {
+          margin-top: 5px; padding: 3px 8px; border-radius: 6px; font-size: 10.5px;
+          color: ${warnCol}; background: ${dark ? 'rgba(245,158,11,0.11)' : 'rgba(245,158,11,0.08)'};
+          border: 1px solid ${dark ? 'rgba(251,191,36,0.28)' : 'rgba(217,119,6,0.2)'};
+        }
         .st-list { display: flex; flex-direction: column; gap: 4px; margin-top: 7px; }
         .st-item {
           display: flex; align-items: center; gap: 6px; font-size: 11.5px; line-height: 1.35;
@@ -8675,9 +9136,28 @@ function pageInstallBeautifyRuntime(
         .spin { display: inline-block; color: ${accent}; font-weight: 800; flex-shrink: 0; animation: agySpin 1.1s linear infinite; }
         .st-ic { flex-shrink: 0; opacity: 0.9; }
         .st-txt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-        .foot { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 6px; }
+        .foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-top: 7px; }
+        .foot-l, .foot-r { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+        .v-seg {
+          display: inline-flex; align-items: center; padding: 1.5px; border-radius: 7px;
+          background: ${dark ? 'rgba(255,255,255,0.05)' : 'rgba(15,23,42,0.05)'};
+          border: 1px solid ${tBoxBd};
+        }
+        .v-btn {
+          border: 0; background: transparent; color: ${textMuted};
+          font-size: 10px; font-weight: 600; padding: 2px 6px; border-radius: 5px; cursor: pointer;
+        }
+        .v-btn.on { background: ${dark ? 'rgba(56,189,248,0.22)' : 'rgba(2,132,199,0.14)'}; color: ${accent}; }
+        .v-btn:hover { color: ${textMain}; }
+        .step-nav { display: inline-flex; align-items: center; gap: 3px; }
+        .sn-btn {
+          border: 1px solid ${tBoxBd}; background: transparent; color: ${accent};
+          font-size: 9px; line-height: 1; padding: 2px 4px; border-radius: 4px; cursor: pointer;
+        }
+        .sn-btn:disabled { opacity: 0.35; cursor: default; }
+        .meta-len { font-size: 10px; color: ${textMuted}; font-variant-numeric: tabular-nums; }
         .lk {
-          border: 0; background: transparent; padding: 1px 4px; border-radius: 5px;
+          border: 0; background: transparent; padding: 2px 5px; border-radius: 5px;
           font-size: 10.5px; font-weight: 600; color: ${accent}; cursor: pointer;
         }
         .lk:hover { background: ${dark ? 'rgba(56,189,248,0.14)' : 'rgba(2,132,199,0.1)'}; }
@@ -8689,22 +9169,107 @@ function pageInstallBeautifyRuntime(
             <span class="phase">${escHtml(phaseIcon)} ${escHtml(phaseTitle)}</span>
           </div>
           <div class="top-r">
-            <span class="elap">⏱ ${fmtSecShort(elapsedSec)}</span>
+            ${trBadgeTxt ? `<span class="tr-pill">${escHtml(trBadgeTxt)}</span>` : ''}
+            ${elapsedSec > 0 ? `<span class="elap">⏱ ${fmtSecShort(elapsedSec)}</span>` : ''}
             <span class="hb-pill">● ${escHtml(heartbeatTxt)}</span>
+            ${!isWorking ? '<button type="button" class="close-btn" id="thClose" title="关闭本轮保留的思考卡片">✕</button>' : ''}
           </div>
         </div>
         <div class="t-box">
           <span class="t-star">✦</span>
-          <div class="t-body">${escHtml(shownThought)}</div>
+          <div class="t-scroll">${bodyHtml}</div>
         </div>
+        ${errBarHtml}
         ${stepsHtml}
         <div class="foot">
-          ${isLongThought ? `<button type="button" class="lk" id="thToggle">${thoughtExpanded ? '收起思维链 ▴' : '展开完整思维链 ▾'}</button>` : ''}
-          <button type="button" class="lk" id="thNative">查看原生步骤 ›</button>
+          <div class="foot-l">
+            <div class="v-seg" title="切换思维链显示视图">
+              <button type="button" class="v-btn${effectiveView === 'translated' ? ' on' : ''}" data-trview="translated">译文</button>
+              <button type="button" class="v-btn${effectiveView === 'bilingual' ? ' on' : ''}" data-trview="bilingual">双语</button>
+              <button type="button" class="v-btn${effectiveView === 'raw' ? ' on' : ''}" data-trview="raw">原文</button>
+            </div>
+            <button type="button" class="lk" id="thModeCycle" title="点击切换翻译引擎（免费机翻 / AI 润色 / 关闭）">引擎：${escHtml(modeLabel)}</button>
+            ${trMode !== 'off' && rawThought ? '<button type="button" class="lk" id="thRetranslate" title="重新翻译当前思考过程">↻ 重译</button>' : ''}
+          </div>
+          <div class="foot-r">
+            ${stepNavHtml}
+            ${metaLenTxt ? `<span class="meta-len">${escHtml(metaLenTxt)}</span>` : ''}
+            ${rawThought.length > 180 ? `<button type="button" class="lk" id="thToggle">${thoughtExpanded ? '收起高度 ▴' : '放大视窗 ▾'}</button>` : ''}
+            <button type="button" class="lk" id="thNative">查看原生步骤 ›</button>
+          </div>
         </div>
       </div>
     `;
 
+    const nextScroller = shadow.querySelector('.t-scroll');
+    if (nextScroller) {
+      if (isWorking && !viewingHistoryStep && wasNearBottom && rawThought.length > thoughtLastRawLen) {
+        nextScroller.scrollTop = nextScroller.scrollHeight;
+      } else if (prevScrollTop > 0) {
+        nextScroller.scrollTop = prevScrollTop;
+      }
+    }
+    thoughtLastRawLen = rawThought.length;
+
+    shadow.getElementById('thClose')?.addEventListener('click', () => {
+      thoughtDismissedTurnKey = turnKey || '__dismissed__';
+      disposeThoughtStream();
+    });
+    shadow.getElementById('thStepPrev')?.addEventListener('click', () => {
+      if (clampedIdx <= 0) return;
+      thoughtSelectedStepIdx = clampedIdx - 1;
+      thoughtTrDesiredKey = '';
+      thoughtSig = '';
+      syncLiveThoughtChain();
+    });
+    shadow.getElementById('thStepNext')?.addEventListener('click', () => {
+      if (clampedIdx >= stepTotal - 1) return;
+      const nextIdx = clampedIdx + 1;
+      thoughtSelectedStepIdx = nextIdx >= stepTotal - 1 ? -1 : nextIdx;
+      thoughtTrDesiredKey = '';
+      thoughtSig = '';
+      syncLiveThoughtChain();
+    });
+    for (const btn of shadow.querySelectorAll('.v-btn[data-trview]')) {
+      btn.addEventListener('click', () => {
+        const nextView = btn.dataset.trview;
+        const patch = { thoughtTranslateView: nextView };
+        if (nextView !== 'raw' && (settings.thoughtTranslateMode || 'off') === 'off') {
+          patch.thoughtTranslateMode = 'machine';
+        }
+        settings = { ...settings, ...patch };
+        const rev = ++localRev;
+        invokeSidecar({ action: 'updateSettings', patch, clientRev: rev });
+        thoughtSig = '';
+        syncLiveThoughtChain();
+      });
+    }
+    shadow.getElementById('thModeCycle')?.addEventListener('click', () => {
+      const order = ['machine', 'ai', 'off'];
+      const cur = settings.thoughtTranslateMode || 'off';
+      const nextMode = order[(order.indexOf(cur) + 1) % order.length];
+      const patch = { thoughtTranslateMode: nextMode };
+      if (nextMode !== 'off' && settings.thoughtTranslateView === 'raw') {
+        patch.thoughtTranslateView = 'translated';
+      }
+      settings = { ...settings, ...patch };
+      const rev = ++localRev;
+      invokeSidecar({ action: 'updateSettings', patch, clientRev: rev });
+      clearThoughtTimers();
+      thoughtTrDesiredKey = '';
+      thoughtSig = '';
+      syncLiveThoughtChain();
+    });
+    const triggerForceRetranslate = () => {
+      if (!rawThought) return;
+      const mode = settings.thoughtTranslateMode || 'off';
+      thoughtTrDesiredMode = mode;
+      thoughtTrDesiredKey = `${getThoughtTrConfigSig(mode)}|${rawThought}`;
+      thoughtTrDesiredText = rawThought;
+      scheduleThoughtTranslation({ force: true, modeOverride: mode, isPreview: false });
+    };
+    shadow.getElementById('thRetranslate')?.addEventListener('click', triggerForceRetranslate);
+    shadow.getElementById('thRetry')?.addEventListener('click', triggerForceRetranslate);
     shadow.getElementById('thToggle')?.addEventListener('click', () => {
       thoughtExpanded = !thoughtExpanded;
       thoughtSig = '';
@@ -8716,6 +9281,392 @@ function pageInstallBeautifyRuntime(
     });
     localizeOwnRoot(shadow);
   };
+
+  // ---------------- Native Thinking Block Translator (when thoughtTranslateScope is 'native' or 'both') ----------------
+  const NATIVE_TR_STYLE_ID = 'agy-native-thought-css';
+  const NATIVE_TRIGGER_SEL = 'button[data-testid="thinking-collapsible-trigger"]';
+  const NATIVE_BLOCK_TAGS = new Set(['P', 'DIV', 'LI', 'UL', 'OL', 'PRE', 'BLOCKQUOTE', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'TR', 'SECTION', 'ARTICLE']);
+  const NATIVE_SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'BUTTON', 'SVG', 'NOSCRIPT']);
+  const nativeThoughtMap = new WeakMap();
+  const nativeThoughtPanels = new Set();
+  let nativeThoughtStyleEl = null;
+
+  const ensureNativeThoughtStyle = () => {
+    if (nativeThoughtStyleEl && nativeThoughtStyleEl.isConnected) return;
+    nativeThoughtStyleEl = document.getElementById(NATIVE_TR_STYLE_ID);
+    if (!nativeThoughtStyleEl) {
+      nativeThoughtStyleEl = document.createElement('style');
+      nativeThoughtStyleEl.id = NATIVE_TR_STYLE_ID;
+      nativeThoughtStyleEl.textContent = '[data-agy-native-tr="translated"] > :not(.agy-native-thought-host) { display: none !important; }';
+      (document.head || document.documentElement).appendChild(nativeThoughtStyleEl);
+    }
+  };
+
+  const cleanupNativePanel = panel => {
+    if (!panel) return;
+    const rec = nativeThoughtMap.get(panel);
+    if (rec?.timer) { clearTimeout(rec.timer); rec.timer = null; }
+    if (rec?.host) { try { rec.host.remove(); } catch {} }
+    try {
+      for (const h of panel.querySelectorAll(':scope > .agy-native-thought-host')) h.remove();
+      panel.removeAttribute('data-agy-native-tr');
+    } catch {}
+    nativeThoughtMap.delete(panel);
+    nativeThoughtPanels.delete(panel);
+  };
+
+  const disposeNativeThoughtBlocks = () => {
+    for (const panel of [...nativeThoughtPanels]) cleanupNativePanel(panel);
+    nativeThoughtPanels.clear();
+    try {
+      for (const p of document.querySelectorAll('[data-agy-native-tr]')) p.removeAttribute('data-agy-native-tr');
+      for (const h of document.querySelectorAll('.agy-native-thought-host')) h.remove();
+    } catch {}
+    if (nativeThoughtStyleEl) {
+      try { nativeThoughtStyleEl.remove(); } catch {}
+      nativeThoughtStyleEl = null;
+    }
+  };
+
+  const extractNativeThoughtText = panel => {
+    if (!panel) return '';
+    const chunks = [];
+    const walk = node => {
+      if (!node) return;
+      if (node.nodeType === 3) {
+        chunks.push(node.nodeValue || '');
+        return;
+      }
+      if (node.nodeType !== 1) return;
+      const el = node;
+      if (el.classList?.contains('agy-native-thought-host') || el.classList?.contains('ag-prism-thought-overlay')) return;
+      const tag = el.tagName;
+      if (NATIVE_SKIP_TAGS.has(tag)) return;
+      if (tag === 'BR') { chunks.push('\n'); return; }
+      if (tag === 'PRE') {
+        const codeTxt = (el.textContent || '').replace(/\r\n/g, '\n').trim();
+        if (codeTxt) chunks.push(`\n\`\`\`\n${codeTxt}\n\`\`\`\n`);
+        return;
+      }
+      if (tag === 'CODE') {
+        const inlineTxt = (el.textContent || '').replace(/\r?\n/g, ' ').trim();
+        if (inlineTxt) chunks.push(`\`${inlineTxt}\``);
+        return;
+      }
+      const isBlock = NATIVE_BLOCK_TAGS.has(tag);
+      if (isBlock && chunks.length && !/\n\n$/.test(chunks[chunks.length - 1])) chunks.push('\n');
+      for (const child of el.childNodes) walk(child);
+      if (isBlock) chunks.push('\n\n');
+    };
+    walk(panel);
+    return chunks.join('').replace(/\r\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim().slice(0, 32000);
+  };
+
+  const renderNativeThoughtOverlay = (panel, rec) => {
+    if (disposed || !panel || !panel.isConnected) return;
+    const mode = settings.thoughtTranslateMode || 'off';
+    const view = rec.localView || settings.thoughtTranslateView || 'translated';
+    const dark = isDarkTheme();
+    const activeFont = getActiveFontPack();
+    const textMain = dark ? '#e2e8f0' : '#0f172a';
+    const textSub = dark ? '#cbd5e1' : '#334155';
+    const textMuted = dark ? '#94a3b8' : '#64748b';
+    const accent = dark ? '#38bdf8' : '#0284c7';
+    const okCol = dark ? '#34d399' : '#059669';
+    const warnCol = dark ? '#fbbf24' : '#d97706';
+    const errCol = dark ? '#f87171' : '#dc2626';
+    const boxBg = dark ? 'rgba(56,189,248,0.06)' : 'rgba(2,132,199,0.045)';
+    const boxBd = dark ? 'rgba(56,189,248,0.22)' : 'rgba(2,132,199,0.18)';
+    const codeBg = dark ? 'rgba(56,189,248,0.14)' : 'rgba(2,132,199,0.09)';
+    const tMono = activeFont.mono || 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+
+    const hasTr = Boolean(rec.translated);
+    const hideNative = Boolean(view === 'translated' && hasTr && !rec.skipped);
+    if (hideNative) panel.setAttribute('data-agy-native-tr', 'translated');
+    else panel.removeAttribute('data-agy-native-tr');
+
+    let badgeTxt = '';
+    let badgeCol = textMuted;
+    if (rec.pending) {
+      badgeTxt = mode === 'ai' ? 'AI 润色中…' : '机翻中…';
+      badgeCol = accent;
+    } else if (rec.error) {
+      badgeTxt = '翻译失败';
+      badgeCol = errCol;
+    } else if (rec.skipped) {
+      badgeTxt = '原生中文';
+      badgeCol = textMuted;
+    } else if (rec.fallback) {
+      badgeTxt = '机翻降级';
+      badgeCol = warnCol;
+    } else if (hasTr) {
+      badgeTxt = rec.engine === 'ai' ? '译 · AI' : `译 · ${rec.route === 'bing' ? 'Bing' : '机翻'}`;
+      badgeCol = okCol;
+    }
+
+    const sig = [
+      getUiLang(), dark, activeFont.key, view, mode, badgeTxt,
+      rec.translated.length, rec.translated.slice(-60), rec.error, rec.fallbackReason, hideNative ? 1 : 0,
+    ].join('::');
+
+    if (!rec.host || !rec.host.isConnected || rec.host.parentElement !== panel) {
+      rec.host?.remove();
+      rec.host = document.createElement('div');
+      rec.host.className = 'agy-native-thought-host';
+      rec.host.setAttribute('data-agy-no-translate', 'true');
+      rec.host.style.cssText = 'display:block;width:100%;margin:0 0 8px;box-sizing:border-box;';
+      rec.host.attachShadow({ mode: 'open' });
+      panel.prepend(rec.host);
+      rec.renderSig = '';
+    }
+    if (sig === rec.renderSig) return;
+    rec.renderSig = sig;
+
+    const showBody = view !== 'raw' && (hasTr || rec.pending || rec.error) && !rec.skipped;
+    const bodyInner = hasTr
+      ? `<div class="nt-body">${formatThoughtRichHtml(rec.translated)}</div>`
+      : (rec.pending ? '<div class="nt-muted">正在翻译思考过程…</div>' : '');
+    const errInner = rec.error
+      ? `<div class="nt-err"><span>⚠ ${escHtml(rec.error)}</span><button type="button" class="nt-lk" id="ntRetry">↻ 重试</button></div>`
+      : (rec.fallback && rec.fallbackReason
+        ? `<div class="nt-warn" title="${escHtml(rec.fallbackReason)}">AI 未就绪，已自动降级免费机翻</div>`
+        : '');
+
+    const shadow = rec.host.shadowRoot;
+    shadow.innerHTML = `
+      <style>
+        * { box-sizing: border-box; }
+        .nt-wrap {
+          font-family: ${activeFont.ui};
+          border-radius: 9px;
+          padding: ${showBody ? '7px 10px' : '4px 8px'};
+          background: ${boxBg};
+          border: 1px solid ${boxBd};
+          color: ${textMain};
+        }
+        .nt-bar { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+        .nt-bar-l, .nt-bar-r { display: inline-flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+        .nt-pill {
+          font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 999px;
+          color: ${badgeCol};
+          background: ${dark ? 'rgba(255,255,255,0.06)' : 'rgba(15,23,42,0.05)'};
+          border: 1px solid ${dark ? 'rgba(255,255,255,0.14)' : 'rgba(15,23,42,0.12)'};
+        }
+        .nt-seg {
+          display: inline-flex; padding: 1px; border-radius: 6px;
+          background: ${dark ? 'rgba(255,255,255,0.05)' : 'rgba(15,23,42,0.05)'};
+          border: 1px solid ${boxBd};
+        }
+        .nt-v {
+          border: 0; background: transparent; color: ${textMuted};
+          font-size: 10px; font-weight: 600; padding: 1.5px 5px; border-radius: 4px; cursor: pointer;
+        }
+        .nt-v.on { background: ${dark ? 'rgba(56,189,248,0.22)' : 'rgba(2,132,199,0.14)'}; color: ${accent}; }
+        .nt-lk {
+          border: 0; background: transparent; color: ${accent};
+          font-size: 10px; font-weight: 600; padding: 1px 4px; border-radius: 4px; cursor: pointer;
+        }
+        .nt-lk:hover { background: ${dark ? 'rgba(56,189,248,0.14)' : 'rgba(2,132,199,0.1)'}; }
+        .nt-body { margin-top: 6px; font-size: 12.5px; line-height: 1.65; color: ${textSub}; white-space: pre-wrap; word-break: break-word; }
+        .nt-muted { margin-top: 5px; font-size: 11.5px; color: ${textMuted}; font-style: italic; }
+        .nt-bilingual-hint { margin-top: 6px; padding-top: 4px; border-top: 1px dashed ${boxBd}; font-size: 10px; color: ${textMuted}; }
+        .t-code { font-family: ${tMono}; font-size: 11px; padding: 1px 4px; border-radius: 4px; background: ${codeBg}; color: ${textMain}; }
+        .t-pre { margin: 5px 0; padding: 6px 8px; border-radius: 6px; overflow-x: auto; background: ${dark ? 'rgba(0,0,0,0.28)' : 'rgba(15,23,42,0.06)'}; font-family: ${tMono}; font-size: 11px; }
+        .nt-err { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-top: 5px; font-size: 11px; color: ${errCol}; }
+        .nt-warn { margin-top: 4px; font-size: 10.5px; color: ${warnCol}; }
+      </style>
+      <div class="nt-wrap">
+        <div class="nt-bar">
+          <div class="nt-bar-l">
+            ${badgeTxt ? `<span class="nt-pill">${escHtml(badgeTxt)}</span>` : '<span class="nt-pill">思考翻译</span>'}
+          </div>
+          <div class="nt-bar-r">
+            <div class="nt-seg">
+              <button type="button" class="nt-v${view === 'translated' ? ' on' : ''}" data-nv="translated">译文</button>
+              <button type="button" class="nt-v${view === 'bilingual' ? ' on' : ''}" data-nv="bilingual">双语</button>
+              <button type="button" class="nt-v${view === 'raw' ? ' on' : ''}" data-nv="raw">原文</button>
+            </div>
+            <button type="button" class="nt-lk" id="ntRetr">↻ 重译</button>
+          </div>
+        </div>
+        ${showBody ? bodyInner : ''}
+        ${showBody && view === 'bilingual' && hasTr ? '<div class="nt-bilingual-hint">↓ 下方为原生思考原文</div>' : ''}
+        ${errInner}
+      </div>
+    `;
+
+    for (const b of shadow.querySelectorAll('.nt-v[data-nv]')) {
+      b.addEventListener('click', ev => {
+        ev.stopPropagation();
+        rec.localView = b.dataset.nv;
+        rec.renderSig = '';
+        renderNativeThoughtOverlay(panel, rec);
+        if (rec.localView !== 'raw' && !rec.translated && !rec.pending) {
+          scheduleNativePanelTranslation(panel, rec, false);
+        }
+      });
+    }
+    const doForce = ev => {
+      ev.stopPropagation();
+      scheduleNativePanelTranslation(panel, rec, true);
+    };
+    shadow.getElementById('ntRetr')?.addEventListener('click', doForce);
+    shadow.getElementById('ntRetry')?.addEventListener('click', doForce);
+    localizeOwnRoot(shadow);
+  };
+
+  const scheduleNativePanelTranslation = (panel, rec, force = false) => {
+    if (rec.timer) { clearTimeout(rec.timer); rec.timer = null; }
+    const text = rec.rawText;
+    const mode = settings.thoughtTranslateMode || 'off';
+    if (!text || mode === 'off') return;
+    const key = `${getThoughtTrConfigSig(mode)}|${text}`;
+    if (!force) {
+      const cached = thoughtTrCache.get(key);
+      if (cached) {
+        rec.key = key;
+        rec.translated = cached.translated;
+        rec.engine = cached.engine;
+        rec.route = cached.route;
+        rec.fallback = cached.fallback;
+        rec.fallbackReason = cached.fallbackReason;
+        rec.skipped = cached.skipped;
+        rec.pending = false;
+        rec.error = '';
+        renderNativeThoughtOverlay(panel, rec);
+        return;
+      }
+      if (rec.inflight && rec.inflightKey === key) return;
+    }
+
+    const delay = force ? 0 : (rec.lastChangedAt && Date.now() - rec.lastChangedAt < 1200 ? 750 : 60);
+    rec.timer = setTimeout(() => {
+      rec.timer = null;
+      if (disposed || !panel.isConnected) return;
+      const runSeq = ++rec.seq;
+      rec.inflight = true;
+      rec.inflightKey = key;
+      rec.pending = true;
+      rec.error = '';
+      renderNativeThoughtOverlay(panel, rec);
+
+      invokeSidecarAsync({ action: 'translateThought', text, force }, 60000)
+        .then(res => {
+          if (disposed || !panel.isConnected || runSeq !== rec.seq) return;
+          rec.inflight = false;
+          rec.pending = false;
+          if (res && res.ok) {
+            const entry = {
+              key,
+              rawText: text,
+              translated: String(res.translated || ''),
+              engine: String(res.engine || mode),
+              route: String(res.route || ''),
+              fallback: Boolean(res.fallback),
+              fallbackReason: String(res.fallbackReason || ''),
+              skipped: Boolean(res.skipped),
+              pending: false,
+              previewOnly: false,
+              error: '',
+              latencyMs: Number(res.latencyMs) || 0,
+            };
+            putThoughtTrCache(key, entry);
+            rec.key = key;
+            rec.translated = entry.translated;
+            rec.engine = entry.engine;
+            rec.route = entry.route;
+            rec.fallback = entry.fallback;
+            rec.fallbackReason = entry.fallbackReason;
+            rec.skipped = entry.skipped;
+            rec.error = '';
+          } else {
+            rec.error = String(res?.error || '思考翻译失败');
+          }
+          renderNativeThoughtOverlay(panel, rec);
+        })
+        .catch(err => {
+          if (disposed || !panel.isConnected || runSeq !== rec.seq) return;
+          rec.inflight = false;
+          rec.pending = false;
+          rec.error = String(err?.message || '思考翻译请求超时');
+          renderNativeThoughtOverlay(panel, rec);
+        });
+    }, delay);
+  };
+
+  const syncNativeThoughtBlocks = () => {
+    const scope = settings.thoughtTranslateScope || 'live';
+    const mode = settings.thoughtTranslateMode || 'off';
+    const nativeEnabled = !disposed && mode !== 'off' && (scope === 'native' || scope === 'both');
+    if (!nativeEnabled) {
+      if (nativeThoughtPanels.size > 0 || nativeThoughtStyleEl) disposeNativeThoughtBlocks();
+      return;
+    }
+
+    ensureNativeThoughtStyle();
+    const activePanels = new Set();
+    const triggers = document.querySelectorAll(NATIVE_TRIGGER_SEL);
+    for (const btn of triggers) {
+      if (btn.getAttribute('aria-expanded') !== 'true') continue;
+      const panel = btn.nextElementSibling;
+      if (!panel || !panel.isConnected) continue;
+      if (panel.querySelector('.ag-prism-thought-overlay')) continue;
+      const rawText = extractNativeThoughtText(panel);
+      if (!rawText || rawText.length < 4) continue;
+
+      activePanels.add(panel);
+      nativeThoughtPanels.add(panel);
+      let rec = nativeThoughtMap.get(panel);
+      if (!rec) {
+        rec = {
+          host: null,
+          rawText: '',
+          key: '',
+          translated: '',
+          engine: '',
+          route: '',
+          fallback: false,
+          fallbackReason: '',
+          skipped: false,
+          pending: false,
+          error: '',
+          localView: '',
+          inflight: false,
+          inflightKey: '',
+          timer: null,
+          seq: 0,
+          renderSig: '',
+          lastChangedAt: 0,
+        };
+        nativeThoughtMap.set(panel, rec);
+      }
+      const wantKey = `${getThoughtTrConfigSig(mode)}|${rawText}`;
+      const view = rec.localView || settings.thoughtTranslateView || 'translated';
+      if (rawText !== rec.rawText) {
+        rec.rawText = rawText;
+        rec.lastChangedAt = Date.now();
+      }
+      renderNativeThoughtOverlay(panel, rec);
+      if (view !== 'raw' && rec.key !== wantKey) {
+        scheduleNativePanelTranslation(panel, rec, false);
+      }
+    }
+
+    for (const panel of [...nativeThoughtPanels]) {
+      if (!activePanels.has(panel)) cleanupNativePanel(panel);
+    }
+  };
+
+  const onNativeThoughtTriggerClick = ev => {
+    if (disposed) return;
+    const scope = settings.thoughtTranslateScope || 'live';
+    if (scope !== 'native' && scope !== 'both') return;
+    const trg = ev.target?.closest?.(NATIVE_TRIGGER_SEL);
+    if (!trg) return;
+    setTimeout(() => { if (!disposed) syncNativeThoughtBlocks(); }, 120);
+    setTimeout(() => { if (!disposed) syncNativeThoughtBlocks(); }, 450);
+  };
+  document.addEventListener('click', onNativeThoughtTriggerClick, true);
 
   // ---------------- Module 12: Live DOM Conflict Probe + Welcome / DIY Module & Conflict Wizard ----------------
   let modulesCatalog = [];
@@ -9943,6 +10894,8 @@ function pageInstallBeautifyRuntime(
       detachPopoverResizeObserver();
       disposeOfficePreviews();
       disposeThoughtStream();
+      disposeNativeThoughtBlocks();
+      document.removeEventListener('click', onNativeThoughtTriggerClick, true);
       pendingInvokes.clear();
       monitorNavBtn?.remove();
       sidebarDockHost?.remove();

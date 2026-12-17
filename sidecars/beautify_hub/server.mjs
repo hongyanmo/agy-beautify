@@ -30,6 +30,7 @@ import {
   saveCustomWallpaper,
 } from './settings.mjs';
 import { createTelemetryEngine, evaluateTurnCompletion, getConversationDirs } from './telemetry.mjs';
+import { createThoughtTranslator } from './thought_translator.mjs';
 import { createSidebarHtml } from './ui_html.mjs';
 import { createSidebarScript } from './ui_script.mjs';
 import { createPluginUpdater } from './updater.mjs';
@@ -153,6 +154,22 @@ const extSubagent = createExtSubagentManager({
   },
 });
 extSubagent.syncFromSettings(settingsStore.read());
+
+const thoughtTranslator = createThoughtTranslator({
+  configDir: getConfigDir(),
+  getProxyUrl: async () => {
+    const direct = resolveLiveProxyUrl();
+    if (direct) return direct;
+    try {
+      const st = await proxyBridge.getStatus({ force: false });
+      if (st?.effectiveProxy?.url) {
+        cachedEffectiveProxyUrl = st.effectiveProxy.url;
+        return cachedEffectiveProxyUrl;
+      }
+    } catch {}
+    return '';
+  },
+});
 
 function formatQuotaLine(quotas) {
   const list = Array.isArray(quotas) ? quotas : (Array.isArray(quotas?.groups) ? quotas.groups : []);
@@ -1763,6 +1780,19 @@ function handleInvoke(payload = {}) {
     });
   }
 
+  // Live Thought Chain Translation Actions (invoked from injected live card via CDP binding)
+  if (action === 'translateThought') {
+    const curSettings = settingsStore.read();
+    return thoughtTranslator.translate(payload.text || '', curSettings, {
+      force: Boolean(payload.force),
+      modeOverride: typeof payload.modeOverride === 'string' ? payload.modeOverride : '',
+    }).then(data => ({
+      replyId: payload.replyId || '',
+      data,
+      silent: true,
+    }));
+  }
+
   // Quick Studio & In-Page Settings Actions
   if (action === 'refreshTelemetry') {
     void injectorRef?.tick();
@@ -1878,6 +1908,7 @@ if (isMain) {
         conflicts: readConflictsCached(false),
         extSubagent: extSnap,
         taskMonitor: buildConvMonitor(cleanCid, { allowLatest: true, dshSnap: extSnap }),
+        thoughtTranslate: thoughtTranslator.getPublicStatus(settingsStore.read()),
       };
     },
     onInvoke: handleInvoke,
@@ -1951,7 +1982,92 @@ if (isMain) {
         extSubagent: extSnap,
         taskMonitor: buildConvMonitor(convId, { allowLatest: true, dshSnap: extSnap }),
         imBridge: imBridge.getSnapshot(),
+        thoughtTranslate: thoughtTranslator.getPublicStatus(settingsStore.read()),
       };
+    }, 'POST');
+
+    app.api('/api/thought-translate/status', () => {
+      const s = settingsStore.read();
+      return {
+        ok: true,
+        thoughtTranslate: thoughtTranslator.getPublicStatus(s),
+        settings: s,
+      };
+    }, 'POST');
+
+    app.api('/api/thought-translate/config', data => {
+      const patch = {};
+      if (typeof data?.thoughtTranslateMode === 'string') patch.thoughtTranslateMode = data.thoughtTranslateMode;
+      if (typeof data?.thoughtTranslateScope === 'string') patch.thoughtTranslateScope = data.thoughtTranslateScope;
+      if (typeof data?.thoughtTranslateView === 'string') patch.thoughtTranslateView = data.thoughtTranslateView;
+      if (typeof data?.thoughtTranslateTargetLang === 'string') patch.thoughtTranslateTargetLang = data.thoughtTranslateTargetLang;
+      if (typeof data?.thoughtTranslateAiConnId === 'string') patch.thoughtTranslateAiConnId = data.thoughtTranslateAiConnId;
+      if (typeof data?.thoughtTranslateAiBaseUrl === 'string') patch.thoughtTranslateAiBaseUrl = data.thoughtTranslateAiBaseUrl;
+      if (typeof data?.thoughtTranslateAiModel === 'string') patch.thoughtTranslateAiModel = data.thoughtTranslateAiModel;
+      if (typeof data?.thoughtTranslateAiStyle === 'string') patch.thoughtTranslateAiStyle = data.thoughtTranslateAiStyle;
+      if (typeof data?.thoughtTranslateAiFallback === 'boolean') patch.thoughtTranslateAiFallback = data.thoughtTranslateAiFallback;
+      if (typeof data?.thoughtTranslateAiDisableThinking === 'boolean') patch.thoughtTranslateAiDisableThinking = data.thoughtTranslateAiDisableThinking;
+      if (typeof data?.thoughtTranslateStreamPolicy === 'string') patch.thoughtTranslateStreamPolicy = data.thoughtTranslateStreamPolicy;
+      if (typeof data?.thoughtTranslateKeepAfterDone === 'boolean') patch.thoughtTranslateKeepAfterDone = data.thoughtTranslateKeepAfterDone;
+      const curBefore = settingsStore.read();
+      const targetBaseUrl = typeof patch.thoughtTranslateAiBaseUrl === 'string'
+        ? patch.thoughtTranslateAiBaseUrl
+        : (typeof data?.baseUrl === 'string' ? data.baseUrl : curBefore.thoughtTranslateAiBaseUrl);
+      if (data?.clearApiKey) {
+        thoughtTranslator.saveApiKey('', targetBaseUrl);
+      } else if (typeof data?.apiKey === 'string' && data.apiKey.trim()) {
+        thoughtTranslator.saveApiKey(data.apiKey.trim(), targetBaseUrl);
+      }
+      const next = Object.keys(patch).length > 0 ? settingsStore.update(patch) : settingsStore.read();
+      sidecarRev++;
+      void injector.tick();
+      return {
+        ok: true,
+        settings: next,
+        thoughtTranslate: thoughtTranslator.getPublicStatus(next),
+      };
+    }, 'POST');
+
+    app.api('/api/thought-translate/test', async data => {
+      const cur = settingsStore.read();
+      const testSettings = {
+        ...cur,
+        ...(typeof data?.thoughtTranslateMode === 'string' ? { thoughtTranslateMode: data.thoughtTranslateMode } : {}),
+        ...(typeof data?.thoughtTranslateTargetLang === 'string' ? { thoughtTranslateTargetLang: data.thoughtTranslateTargetLang } : {}),
+        ...(typeof data?.thoughtTranslateAiConnId === 'string' ? { thoughtTranslateAiConnId: data.thoughtTranslateAiConnId } : {}),
+        ...(typeof data?.thoughtTranslateAiBaseUrl === 'string' ? { thoughtTranslateAiBaseUrl: data.thoughtTranslateAiBaseUrl } : {}),
+        ...(typeof data?.thoughtTranslateAiModel === 'string' ? { thoughtTranslateAiModel: data.thoughtTranslateAiModel } : {}),
+        ...(typeof data?.thoughtTranslateAiStyle === 'string' ? { thoughtTranslateAiStyle: data.thoughtTranslateAiStyle } : {}),
+        ...(typeof data?.thoughtTranslateAiFallback === 'boolean' ? { thoughtTranslateAiFallback: data.thoughtTranslateAiFallback } : {}),
+        ...(typeof data?.thoughtTranslateAiDisableThinking === 'boolean' ? { thoughtTranslateAiDisableThinking: data.thoughtTranslateAiDisableThinking } : {}),
+      };
+      if (typeof data?.apiKey === 'string' && data.apiKey.trim()) {
+        thoughtTranslator.saveApiKey(data.apiKey.trim(), testSettings.thoughtTranslateAiBaseUrl || '');
+      }
+      const res = await thoughtTranslator.testTranslation(testSettings, data?.sampleText || '');
+      return {
+        ...res,
+        thoughtTranslate: thoughtTranslator.getPublicStatus(testSettings),
+      };
+    }, 'POST');
+
+    app.api('/api/thought-translate/clear-cache', () => {
+      thoughtTranslator.clearCache();
+      return {
+        ok: true,
+        thoughtTranslate: thoughtTranslator.getPublicStatus(settingsStore.read()),
+      };
+    }, 'POST');
+
+    app.api('/api/thought-translate/models', async data => {
+      const cur = settingsStore.read();
+      const probeSettings = {
+        ...cur,
+        ...(typeof data?.thoughtTranslateAiConnId === 'string' ? { thoughtTranslateAiConnId: data.thoughtTranslateAiConnId } : {}),
+        ...(typeof data?.thoughtTranslateAiBaseUrl === 'string' ? { thoughtTranslateAiBaseUrl: data.thoughtTranslateAiBaseUrl } : {}),
+      };
+      const apiKeyOverride = typeof data?.apiKey === 'string' ? data.apiKey.trim() : '';
+      return await thoughtTranslator.listModels(probeSettings, { apiKeyOverride });
     }, 'POST');
 
     app.api('/api/ext-subagent/status', data => {
