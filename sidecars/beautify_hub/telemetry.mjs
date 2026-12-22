@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { loopbackFetch } from './loopback_fetch.mjs';
@@ -663,6 +663,58 @@ function roundSec(v) {
   return Math.round((Number(v) || 0) * 10) / 10;
 }
 
+export function roundQuotaPct(v) {
+  return Math.round((Number(v) || 0) * 100) / 100;
+}
+
+export function detectQuotaPoolKey(modelName, rawModelId = '') {
+  const s = `${modelName || ''} ${rawModelId || ''}`.toLowerCase();
+  if (/claude|opus|sonnet|haiku|anthropic|gpt|codex|openai|\bo[134](?:-|\b)|3p/.test(s)) return '3p';
+  if (/gemini|gemma|google|palm|hydrogen|carbon|neon|argon/.test(s)) return 'gemini';
+  return 'gemini';
+}
+
+export function poolKeyFromGroupName(name) {
+  const s = String(name || '').toLowerCase();
+  if (/claude|gpt|3p|anthropic|openai/.test(s)) return '3p';
+  if (/gemini|google|gemma/.test(s)) return 'gemini';
+  return s.replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || 'pool';
+}
+
+function isWeeklyWindow(w) {
+  if (!w) return false;
+  const k = `${w.window || ''} ${w.id || ''} ${w.label || ''}`.toLowerCase();
+  return k.includes('week') || k.includes('周');
+}
+
+function parseIsoMs(iso) {
+  const ms = Date.parse(String(iso || ''));
+  return Number.isFinite(ms) && ms > 0 ? ms : 0;
+}
+
+function createEmptyLedger() {
+  return { version: 1, updatedAt: 0, pools: {} };
+}
+
+function addToNumericMap(mapObj, key, delta) {
+  const v = Number(delta) || 0;
+  if (!key || v <= 0) return;
+  mapObj[key] = roundQuotaPct((Number(mapObj[key]) || 0) + v);
+}
+
+function sumNumericMap(mapObj) {
+  let sum = 0;
+  for (const v of Object.values(mapObj || {})) {
+    const n = Number(v);
+    if (Number.isFinite(n) && n > 0) sum += n;
+  }
+  return sum;
+}
+
+function getDefaultQuotaLedgerPath() {
+  return join(homedir(), '.gemini', 'config', 'agy-beautify', 'quota-ledger.json');
+}
+
 export function parseQuotaGroups(data) {
   const rawGroups = data?.response?.groups ?? data?.groups ?? [];
   const winRank = w => {
@@ -707,9 +759,349 @@ export function parseQuotaGroups(data) {
   });
 }
 
-export function createTelemetryEngine({ conversationDirs = getConversationDirs() } = {}) {
+export function createTelemetryEngine(opts = {}) {
+  const hasCustomDirs = Object.prototype.hasOwnProperty.call(opts, 'conversationDirs');
+  const conversationDirs = opts.conversationDirs || getConversationDirs();
+  const ledgerPath = opts.ledgerPath === null
+    ? null
+    : (typeof opts.ledgerPath === 'string' && opts.ledgerPath.trim()
+      ? opts.ledgerPath.trim()
+      : (hasCustomDirs ? null : getDefaultQuotaLedgerPath()));
   const fileCache = new Map();
   let quotaCache = { groups: [], fetchedAt: 0 };
+
+  const loadQuotaLedger = () => {
+    if (!ledgerPath || !existsSync(ledgerPath)) return createEmptyLedger();
+    try {
+      const raw = JSON.parse(readFileSync(ledgerPath, 'utf8'));
+      if (raw && typeof raw === 'object' && raw.pools && typeof raw.pools === 'object') {
+        return {
+          version: 1,
+          updatedAt: Number(raw.updatedAt) || 0,
+          pools: raw.pools,
+        };
+      }
+    } catch {}
+    return createEmptyLedger();
+  };
+
+  let quotaLedger = loadQuotaLedger();
+  const attributedReqKeysByPool = new Map();
+
+  const saveQuotaLedger = () => {
+    if (!ledgerPath) return false;
+    try {
+      mkdirSync(dirname(ledgerPath), { recursive: true });
+      const tmpPath = `${ledgerPath}.tmp-${process.pid}`;
+      writeFileSync(tmpPath, JSON.stringify(quotaLedger, null, 2), 'utf8');
+      renameSync(tmpPath, ledgerPath);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const ensurePoolCycle = (poolKey, poolName, weeklyWin, nowMs) => {
+    if (!quotaLedger.pools[poolKey]) {
+      quotaLedger.pools[poolKey] = {
+        name: poolName || poolKey,
+        activeCycleId: '',
+        cycles: {},
+      };
+    }
+    const pool = quotaLedger.pools[poolKey];
+    if (poolName) pool.name = poolName;
+    const resetTime = typeof weeklyWin.resetTime === 'string' ? weeklyWin.resetTime : '';
+    const resetMs = parseIsoMs(resetTime);
+    const rem = Number(weeklyWin.remainingFraction);
+    const active = pool.activeCycleId ? pool.cycles[pool.activeCycleId] : null;
+
+    let sameCycle = false;
+    if (active) {
+      const prevResetMs = parseIsoMs(active.resetTime);
+      const prevRem = typeof active.lastRemainingFraction === 'number' ? active.lastRemainingFraction : null;
+      const resetAdvanced = prevResetMs > 0 && resetMs > 0 && (resetMs - prevResetMs) > 6 * 3600_000;
+      const resetRebounded = prevRem !== null && Number.isFinite(rem) && (rem - prevRem) > 0.05;
+      const sameReset = prevResetMs > 0 && resetMs > 0 && Math.abs(resetMs - prevResetMs) <= 10 * 60_000;
+      const bothEmptyReset = !prevResetMs && !resetMs;
+      sameCycle = !resetAdvanced && !resetRebounded && (sameReset || bothEmptyReset);
+    }
+
+    if (sameCycle && active) {
+      return { pool, cycle: active, isNew: false };
+    }
+
+    const cycleEndMs = resetMs > 0 ? resetMs : nowMs + 7 * 86400_000;
+    const cycleStartMs = cycleEndMs - 7 * 86400_000;
+    const cycleId = `${poolKey}:${resetTime || dateKeyLocal(nowMs)}`;
+    const cycle = {
+      resetTime,
+      cycleStartMs,
+      cycleEndMs,
+      firstSeenAt: nowMs,
+      lastSeenAt: nowMs,
+      lastRemainingFraction: Number.isFinite(rem) ? rem : null,
+      lastAttributedAtMs: nowMs,
+      unattributedPct: 0,
+      measuredByConv: {},
+      measuredByDay: {},
+    };
+    pool.cycles[cycleId] = cycle;
+    pool.activeCycleId = cycleId;
+    attributedReqKeysByPool.delete(poolKey);
+
+    // Keep at most 8 cycles per pool
+    const ids = Object.keys(pool.cycles).sort((a, b) => (pool.cycles[b].firstSeenAt || 0) - (pool.cycles[a].firstSeenAt || 0));
+    for (const staleId of ids.slice(8)) delete pool.cycles[staleId];
+
+    return { pool, cycle, isNew: true };
+  };
+
+  const collectPoolRequestsSince = (poolKey, minAtMs) => {
+    const out = [];
+    for (const dir of conversationDirs) {
+      let entries;
+      try { entries = readdirSync(dir); } catch { continue; }
+      for (const file of entries) {
+        if (!file.endsWith('.db')) continue;
+        const snap = inspectDbFile(join(dir, file));
+        if (!snap || !snap.requests?.length) continue;
+        for (const req of snap.requests) {
+          if (!req.atMs || req.atMs < minAtMs) continue;
+          if (detectQuotaPoolKey(req.modelDisplayName, req.rawModelId) !== poolKey) continue;
+          const totalTokens = (req.uncachedIn || 0) + (req.cachedIn || 0) + (req.totalOut || 0);
+          if (totalTokens <= 0) continue;
+          const cost = estimateRequestCostUsd(req);
+          const weight = cost.totalUsd > 0 ? cost.totalUsd : (totalTokens / 1e6);
+          out.push({
+            reqKey: `${snap.conversationId}:${req.idx}`,
+            convId: snap.conversationId,
+            dateKey: dateKeyLocal(req.atMs),
+            atMs: req.atMs,
+            poolKey,
+            weight,
+          });
+        }
+      }
+    }
+    return out;
+  };
+
+  const recordQuotaSnapshot = (groups, nowMs = Date.now()) => {
+    if (!Array.isArray(groups) || !groups.length) return { changed: false, deltas: [] };
+    let changed = false;
+    const deltas = [];
+
+    for (const g of groups) {
+      const weeklyWin = (Array.isArray(g?.windows) ? g.windows : []).find(
+        w => isWeeklyWindow(w) && typeof w.remainingFraction === 'number',
+      );
+      if (!weeklyWin) continue;
+      const poolKey = poolKeyFromGroupName(g.name);
+      const currRem = Math.max(0, Math.min(1, Number(weeklyWin.remainingFraction)));
+      const { cycle, isNew } = ensurePoolCycle(poolKey, g.name, weeklyWin, nowMs);
+
+      if (isNew) {
+        const baselineSet = new Set();
+        const baselineReqs = collectPoolRequestsSince(poolKey, cycle.cycleStartMs || 0);
+        for (const r of baselineReqs) baselineSet.add(r.reqKey);
+        attributedReqKeysByPool.set(poolKey, baselineSet);
+        changed = true;
+        continue;
+      }
+
+      const prevRem = typeof cycle.lastRemainingFraction === 'number' ? cycle.lastRemainingFraction : currRem;
+      const deltaPct = (prevRem - currRem) * 100;
+
+      if (deltaPct > 0.0001) {
+        const seenSet = attributedReqKeysByPool.get(poolKey) || new Set();
+        const minAtMs = Math.max(cycle.cycleStartMs || 0, (cycle.lastAttributedAtMs || cycle.firstSeenAt || nowMs) - 10_000);
+        const candidates = collectPoolRequestsSince(poolKey, minAtMs)
+          .filter(r => !seenSet.has(r.reqKey));
+        const totalWeight = candidates.reduce((acc, r) => acc + r.weight, 0);
+
+        if (totalWeight > 0) {
+          let maxAtMs = cycle.lastAttributedAtMs || 0;
+          for (const r of candidates) {
+            const share = deltaPct * (r.weight / totalWeight);
+            addToNumericMap(cycle.measuredByConv, r.convId, share);
+            addToNumericMap(cycle.measuredByDay, r.dateKey, share);
+            seenSet.add(r.reqKey);
+            if (r.atMs > maxAtMs) maxAtMs = r.atMs;
+          }
+          if (seenSet.size > 4000) {
+            const trimmed = [...seenSet].slice(-2000);
+            attributedReqKeysByPool.set(poolKey, new Set(trimmed));
+          } else {
+            attributedReqKeysByPool.set(poolKey, seenSet);
+          }
+          cycle.lastAttributedAtMs = Math.max(cycle.lastAttributedAtMs || 0, maxAtMs);
+        } else {
+          cycle.unattributedPct = roundQuotaPct((Number(cycle.unattributedPct) || 0) + deltaPct);
+          addToNumericMap(cycle.measuredByDay, dateKeyLocal(nowMs), deltaPct);
+          cycle.lastAttributedAtMs = nowMs;
+        }
+
+        cycle.lastRemainingFraction = currRem;
+        cycle.lastSeenAt = nowMs;
+        changed = true;
+        deltas.push({ poolKey, deltaPct: roundQuotaPct(deltaPct), matchedRequests: candidates.length });
+      } else if (currRem > prevRem) {
+        // Minor upward jitter or correction
+        cycle.lastRemainingFraction = currRem;
+        cycle.lastSeenAt = nowMs;
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      quotaLedger.updatedAt = nowMs;
+      saveQuotaLedger();
+    }
+    return { changed, deltas };
+  };
+
+  const buildWeeklyQuotaSummary = (allPoolRequests, groups = quotaCache.groups, nowMs = Date.now()) => {
+    const todayKey = dateKeyLocal(nowMs);
+    const liveWeeklyByKey = new Map();
+    for (const g of Array.isArray(groups) ? groups : []) {
+      const weeklyWin = (Array.isArray(g?.windows) ? g.windows : []).find(
+        w => isWeeklyWindow(w) && typeof w.remainingFraction === 'number',
+      );
+      if (!weeklyWin) continue;
+      liveWeeklyByKey.set(poolKeyFromGroupName(g.name), { group: g, weeklyWin });
+    }
+
+    const poolKeys = new Set([...liveWeeklyByKey.keys(), ...Object.keys(quotaLedger.pools || {})]);
+    const pools = [];
+    const byConv = {};
+    const byDay = {};
+
+    const ensureEntry = (mapObj, key) => {
+      if (!mapObj[key]) {
+        mapObj[key] = { totalPct: 0, measuredPct: 0, estimatedPct: 0, byPool: {} };
+      }
+      return mapObj[key];
+    };
+
+    const addPoolShare = (targetMap, entityKey, poolKey, poolName, measuredPct, estimatedPct) => {
+      const m = Number(measuredPct) || 0;
+      const e = Number(estimatedPct) || 0;
+      if (m <= 0 && e <= 0) return;
+      const entry = ensureEntry(targetMap, entityKey);
+      entry.measuredPct = roundQuotaPct(entry.measuredPct + m);
+      entry.estimatedPct = roundQuotaPct(entry.estimatedPct + e);
+      entry.totalPct = roundQuotaPct(entry.measuredPct + entry.estimatedPct);
+      const prevPool = entry.byPool[poolKey] || { name: poolName, totalPct: 0, measuredPct: 0, estimatedPct: 0 };
+      prevPool.measuredPct = roundQuotaPct(prevPool.measuredPct + m);
+      prevPool.estimatedPct = roundQuotaPct(prevPool.estimatedPct + e);
+      prevPool.totalPct = roundQuotaPct(prevPool.measuredPct + prevPool.estimatedPct);
+      entry.byPool[poolKey] = prevPool;
+    };
+
+    for (const poolKey of poolKeys) {
+      const live = liveWeeklyByKey.get(poolKey);
+      const ledgerPool = quotaLedger.pools?.[poolKey];
+      const activeCycle = ledgerPool?.activeCycleId ? ledgerPool.cycles?.[ledgerPool.activeCycleId] : null;
+      const poolName = live?.group?.name || ledgerPool?.name || poolKey;
+      const resetTime = live?.weeklyWin?.resetTime || activeCycle?.resetTime || '';
+      const resetMs = parseIsoMs(resetTime);
+      const cycleEndMs = resetMs > 0 ? resetMs : (activeCycle?.cycleEndMs || (nowMs + 7 * 86400_000));
+      const cycleStartMs = cycleEndMs - 7 * 86400_000;
+
+      const remFrac = live?.weeklyWin
+        ? Math.max(0, Math.min(1, Number(live.weeklyWin.remainingFraction)))
+        : (typeof activeCycle?.lastRemainingFraction === 'number' ? activeCycle.lastRemainingFraction : null);
+      if (remFrac === null) continue;
+
+      const remainingPct = roundQuotaPct(remFrac * 100);
+      const usedPct = roundQuotaPct(Math.max(0, 100 - remainingPct));
+
+      const measuredByConv = activeCycle?.measuredByConv || {};
+      const measuredByDay = activeCycle?.measuredByDay || {};
+      const measuredSum = sumNumericMap(measuredByConv) + (Number(activeCycle?.unattributedPct) || 0);
+      const measuredTotalPct = roundQuotaPct(Math.min(usedPct, measuredSum));
+      const estimatedResidualPct = roundQuotaPct(Math.max(0, usedPct - measuredSum));
+
+      // Backfill residual (pre-tracking or uncaptured) drop across current cycle requests by costUsd weight
+      const convWeights = new Map();
+      const dayWeights = new Map();
+      let totalWeight = 0;
+      if (estimatedResidualPct > 0.0001) {
+        for (const r of allPoolRequests) {
+          if (r.poolKey !== poolKey) continue;
+          if (r.atMs < cycleStartMs || r.atMs > cycleEndMs + 86400_000) continue;
+          if (r.weight <= 0) continue;
+          totalWeight += r.weight;
+          convWeights.set(r.convId, (convWeights.get(r.convId) || 0) + r.weight);
+          dayWeights.set(r.dateKey, (dayWeights.get(r.dateKey) || 0) + r.weight);
+        }
+      }
+
+      const estimatedByConv = {};
+      const estimatedByDay = {};
+      if (estimatedResidualPct > 0.0001 && totalWeight > 0) {
+        for (const [cid, w] of convWeights.entries()) {
+          estimatedByConv[cid] = roundQuotaPct(estimatedResidualPct * (w / totalWeight));
+        }
+        for (const [dk, w] of dayWeights.entries()) {
+          estimatedByDay[dk] = roundQuotaPct(estimatedResidualPct * (w / totalWeight));
+        }
+      }
+
+      const allConvIds = new Set([...Object.keys(measuredByConv), ...Object.keys(estimatedByConv)]);
+      for (const cid of allConvIds) {
+        addPoolShare(byConv, cid, poolKey, poolName, measuredByConv[cid] || 0, estimatedByConv[cid] || 0);
+      }
+      const allDayKeys = new Set([...Object.keys(measuredByDay), ...Object.keys(estimatedByDay)]);
+      for (const dk of allDayKeys) {
+        addPoolShare(byDay, dk, poolKey, poolName, measuredByDay[dk] || 0, estimatedByDay[dk] || 0);
+      }
+
+      const todayMeasuredPct = roundQuotaPct(Number(measuredByDay[todayKey]) || 0);
+      const todayEstimatedPct = roundQuotaPct(Number(estimatedByDay[todayKey]) || 0);
+      const todayUsedPct = roundQuotaPct(todayMeasuredPct + todayEstimatedPct);
+
+      pools.push({
+        poolKey,
+        name: poolName,
+        remainingPct,
+        usedPct,
+        resetTime,
+        cycleStartMs,
+        cycleEndMs,
+        measuredPct: measuredTotalPct,
+        estimatedPct: estimatedResidualPct,
+        unattributedPct: roundQuotaPct(Number(activeCycle?.unattributedPct) || 0),
+        todayUsedPct,
+        todayMeasuredPct,
+        todayEstimatedPct,
+      });
+    }
+
+    const todayEntry = byDay[todayKey] || { totalPct: 0, measuredPct: 0, estimatedPct: 0, byPool: {} };
+    return {
+      updatedAt: nowMs,
+      todayKey,
+      hasLedger: Boolean(ledgerPath),
+      todayUsedPct: roundQuotaPct(todayEntry.totalPct),
+      todayMeasuredPct: roundQuotaPct(todayEntry.measuredPct),
+      todayEstimatedPct: roundQuotaPct(todayEntry.estimatedPct),
+      todayByPool: pools.map(p => ({
+        poolKey: p.poolKey,
+        name: p.name,
+        todayUsedPct: p.todayUsedPct,
+        todayMeasuredPct: p.todayMeasuredPct,
+        todayEstimatedPct: p.todayEstimatedPct,
+        usedPct: p.usedPct,
+        remainingPct: p.remainingPct,
+        resetTime: p.resetTime,
+      })),
+      pools,
+      byDay,
+      byConv,
+    };
+  };
 
   let convMetaCache = { map: new Map(), at: 0 };
   const readConversationMeta = (force = false) => {
@@ -1072,6 +1464,15 @@ export function createTelemetryEngine({ conversationDirs = getConversationDirs()
         cacheHitPct = null;
       }
 
+      let sessionTokens = 0;
+      let sessionCostUsd = 0;
+      for (const req of parsed) {
+        const total = (req.uncachedIn || 0) + (req.cachedIn || 0) + (req.totalOut || 0);
+        if (total <= 0) continue;
+        sessionTokens += total;
+        sessionCostUsd += estimateRequestCostUsd(req).totalUsd;
+      }
+
       const data = {
         conversationId: basename(dbPath, '.db'),
         requestCount: parsed.length,
@@ -1091,6 +1492,8 @@ export function createTelemetryEngine({ conversationDirs = getConversationDirs()
         cachedIn,
         replyTokens,
         thinkTokens,
+        sessionTokens,
+        sessionCostUsd: roundUsd(sessionCostUsd),
         cacheHitPct,
         speedTokPerSec: lastWithSpeed?.speed ?? null,
         activity,
@@ -1124,6 +1527,8 @@ export function createTelemetryEngine({ conversationDirs = getConversationDirs()
         cachedIn: 0,
         replyTokens: 0,
         thinkTokens: 0,
+        sessionTokens: 0,
+        sessionCostUsd: 0,
         cacheHitPct: null,
         speedTokPerSec: null,
       };
@@ -1340,6 +1745,7 @@ export function createTelemetryEngine({ conversationDirs = getConversationDirs()
     const byWorkspace = new Map();
     const allConversations = [];
     const allRequestLogs = [];
+    const allPoolRequests = [];
     const metaMap = readConversationMeta();
 
     // Build 140-day (20-week) calendar map ending today
@@ -1514,6 +1920,16 @@ export function createTelemetryEngine({ conversationDirs = getConversationDirs()
             speedSkipReason: req.speedSkipReason || '',
           });
 
+          if (req.atMs >= now - 14 * 86400_000) {
+            allPoolRequests.push({
+              convId: snap.conversationId,
+              dateKey: dk,
+              atMs: req.atMs,
+              poolKey: detectQuotaPoolKey(req.modelDisplayName, req.rawModelId),
+              weight: cost.totalUsd > 0 ? cost.totalUsd : (total / 1e6),
+            });
+          }
+
           if (byDay84.has(dk)) {
             const d = byDay84.get(dk);
             d.tokens += total;
@@ -1590,13 +2006,28 @@ export function createTelemetryEngine({ conversationDirs = getConversationDirs()
       all: finalizeBucket(rawTotals.all),
     };
 
-    const heatmap = [...byDay84.values()].map(({ _sessions, ...d }) => ({
-      ...d,
-      sessions: _sessions.size,
-      costUsd: roundUsd(d.costUsd),
-      savedUsd: roundUsd(d.savedUsd),
-    }));
+    const weeklyQuota = buildWeeklyQuotaSummary(allPoolRequests, quotaCache.groups, now);
+
+    const heatmap = [...byDay84.values()].map(({ _sessions, ...d }) => {
+      const wq = weeklyQuota.byDay[d.date];
+      return {
+        ...d,
+        sessions: _sessions.size,
+        costUsd: roundUsd(d.costUsd),
+        savedUsd: roundUsd(d.savedUsd),
+        weeklyPct: wq ? wq.totalPct : 0,
+        weeklyMeasuredPct: wq ? wq.measuredPct : 0,
+        weeklyEstimatedPct: wq ? wq.estimatedPct : 0,
+      };
+    });
     const daily14 = heatmap.slice(-14);
+    for (const c of allConversations) {
+      const wq = weeklyQuota.byConv[c.id];
+      c.weeklyPct = wq ? wq.totalPct : 0;
+      c.weeklyMeasuredPct = wq ? wq.measuredPct : 0;
+      c.weeklyEstimatedPct = wq ? wq.estimatedPct : 0;
+      c.weeklyByPool = wq ? wq.byPool : {};
+    }
     const sortedConvs = allConversations.sort((a, b) => b.costUsd - a.costUsd);
     const recentRequests = allRequestLogs
       .sort((a, b) => (b.atMs - a.atMs) || (b.idx - a.idx))
@@ -1609,6 +2040,7 @@ export function createTelemetryEngine({ conversationDirs = getConversationDirs()
       achievement: computeAchievement(totals.all.tokens, totals.all.output),
       daily14,
       heatmap,
+      weeklyQuota,
       byModel: totals.all.byModel,
       byWorkspace: [...byWorkspace.values()]
         .map(w => ({ ...w, costUsd: roundUsd(w.costUsd) }))
@@ -1637,6 +2069,7 @@ export function createTelemetryEngine({ conversationDirs = getConversationDirs()
       const data = await res.json();
       const groups = parseQuotaGroups(data);
       quotaCache = { groups, fetchedAt: now };
+      recordQuotaSnapshot(groups, now);
       return groups;
     } catch {
       return quotaCache.groups;
@@ -1781,5 +2214,15 @@ export function createTelemetryEngine({ conversationDirs = getConversationDirs()
     getLatestConversationReply,
     getUsageDashboard,
     fetchQuota,
+    recordQuotaSnapshot,
+    getWeeklyQuotaSummary: (groups = quotaCache.groups) => {
+      const dash = getUsageDashboard();
+      if (groups !== quotaCache.groups) return buildWeeklyQuotaSummary(
+        collectPoolRequestsSince('gemini', Date.now() - 14 * 86400_000).concat(collectPoolRequestsSince('3p', Date.now() - 14 * 86400_000)),
+        groups,
+        Date.now(),
+      );
+      return dash.weeklyQuota;
+    },
   };
 }

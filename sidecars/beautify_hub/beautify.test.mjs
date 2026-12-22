@@ -5260,3 +5260,113 @@ test('Smart-Matrix: session start, overrides, signature transitions and legacy c
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('Weekly quota attribution: ledger snapshots track measured drops, backfill residual estimate, persist across restart, and translate labels', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const root = mkdtempSync(join(tmpdir(), 'agy-weekly-quota-'));
+  const encodeVarint = n => {
+    const out = [];
+    let v = BigInt(n);
+    while (v >= 0x80n) { out.push(Number((v & 0x7fn) | 0x80n)); v >>= 7n; }
+    out.push(Number(v));
+    return Buffer.from(out);
+  };
+  const pbVarint = (fn, val) => Buffer.concat([encodeVarint((fn << 3) | 0), encodeVarint(val)]);
+  const pbBytes = (fn, buf) => {
+    const b = Buffer.isBuffer(buf) ? buf : Buffer.from(String(buf), 'utf8');
+    return Buffer.concat([encodeVarint((fn << 3) | 2), encodeVarint(b.length), b]);
+  };
+  const pbTimestamp = ms => pbVarint(1, Math.floor(ms / 1000));
+  const makeGenRow = ({ uncachedIn, cachedIn, out, model = 'Gemini 4 Carbon (High)', maxCtx = 512_000 }) => {
+    const usage = Buffer.concat([pbVarint(2, uncachedIn), pbVarint(3, out), pbVarint(5, cachedIn), pbVarint(10, out)]);
+    const m9 = pbBytes(10, pbVarint(4, maxCtx));
+    const m1 = Buffer.concat([pbBytes(4, usage), pbBytes(9, m9), pbBytes(21, model)]);
+    return pbBytes(1, m1);
+  };
+  const createConvDb = (dbPath, rows) => {
+    const db = new DatabaseSync(dbPath);
+    db.exec(`
+      CREATE TABLE steps (idx integer PRIMARY KEY, step_type integer NOT NULL DEFAULT 0, status integer NOT NULL DEFAULT 0, metadata blob, step_payload blob);
+      CREATE TABLE gen_metadata (idx integer PRIMARY KEY, data blob);
+    `);
+    for (const r of rows) {
+      const meta = r.atMs ? pbBytes(1, pbTimestamp(r.atMs)) : null;
+      db.prepare('INSERT INTO steps (idx, step_type, status, metadata) VALUES (?, 15, 3, ?)').run(r.idx, meta);
+      db.prepare('INSERT INTO gen_metadata (idx, data) VALUES (?, ?)').run(r.idx, makeGenRow(r));
+    }
+    db.close();
+  };
+  const appendRow = (dbPath, r) => {
+    const db = new DatabaseSync(dbPath);
+    const meta = pbBytes(1, pbTimestamp(r.atMs));
+    db.prepare('INSERT INTO steps (idx, step_type, status, metadata) VALUES (?, 15, 3, ?)').run(r.idx, meta);
+    db.prepare('INSERT INTO gen_metadata (idx, data) VALUES (?, ?)').run(r.idx, makeGenRow(r));
+    db.close();
+  };
+
+  try {
+    const convDir = join(root, 'conversations');
+    const ledgerPath = join(root, 'quota-ledger.json');
+    mkdirSync(convDir, { recursive: true });
+    const now = Date.now();
+    const resetIso = new Date(now + 2 * 86400_000).toISOString();
+    const nextResetIso = new Date(now + 9 * 86400_000).toISOString();
+
+    const dbA = join(convDir, 'conv-a.db');
+    const dbB = join(convDir, 'conv-b.db');
+    const dbC = join(convDir, 'conv-c.db');
+
+    createConvDb(dbA, [{ idx: 1, atMs: now - 3600_000, uncachedIn: 100_000, cachedIn: 0, out: 10_000 }]);
+    createConvDb(dbB, [{ idx: 1, atMs: now - 1800_000, uncachedIn: 100_000, cachedIn: 0, out: 10_000 }]);
+    createConvDb(dbC, [{ idx: 1, atMs: now - 1200_000, uncachedIn: 50_000, cachedIn: 0, out: 5_000, model: 'Claude Sonnet 4.5' }]);
+
+    const engine = createTelemetryEngine({ conversationDirs: [convDir], ledgerPath });
+    const makeGroups = (gemRem, claudeRem = 1.0, gemReset = resetIso) => ([
+      {
+        name: 'Gemini Models',
+        windows: [{ window: 'weekly', label: '周额度', remainingFraction: gemRem, resetTime: gemReset }],
+      },
+      {
+        name: 'Claude and GPT models',
+        windows: [{ window: 'weekly', label: '周额度', remainingFraction: claudeRem, resetTime: gemReset }],
+      },
+    ]);
+
+    const initRes = engine.recordQuotaSnapshot(makeGroups(0.8), now - 600_000);
+    assert.equal(initRes.changed, true);
+    assert.equal(initRes.deltas.length, 0);
+
+    const wq1 = engine.getWeeklyQuotaSummary(makeGroups(0.8));
+    assert.equal(wq1.byConv['conv-a'].estimatedPct, 10);
+    assert.equal(wq1.byConv['conv-b'].estimatedPct, 10);
+    assert.equal(wq1.byConv['conv-a'].measuredPct, 0);
+    assert.equal(wq1.byConv['conv-c'], undefined);
+    assert.equal(wq1.todayUsedPct, 20);
+
+    appendRow(dbA, { idx: 2, atMs: now - 60_000, uncachedIn: 80_000, cachedIn: 0, out: 8_000 });
+    const dropRes = engine.recordQuotaSnapshot(makeGroups(0.76), now);
+    assert.equal(dropRes.changed, true);
+    assert.equal(dropRes.deltas.length, 1);
+    assert.equal(dropRes.deltas[0].deltaPct, 4);
+
+    const engine2 = createTelemetryEngine({ conversationDirs: [convDir], ledgerPath });
+    const wq2 = engine2.getWeeklyQuotaSummary(makeGroups(0.76));
+    assert.equal(wq2.byConv['conv-a'].measuredPct, 4);
+    assert.equal(wq2.byConv['conv-b'].measuredPct, 0);
+    assert.ok(wq2.byConv['conv-a'].totalPct > wq2.byConv['conv-b'].totalPct);
+    assert.equal(wq2.todayMeasuredPct, 4);
+    assert.equal(wq2.todayUsedPct, 24);
+
+    const resetRes = engine2.recordQuotaSnapshot(makeGroups(1.0, 1.0, nextResetIso), now + 60_000);
+    assert.equal(resetRes.changed, true);
+    const wq3 = engine2.getWeeklyQuotaSummary(makeGroups(1.0, 1.0, nextResetIso));
+    assert.equal(wq3.todayUsedPct, 0);
+    assert.equal(wq3.byConv['conv-a'], undefined);
+
+    assert.equal(translatePluginUiText('当前对话周额度', 'en'), 'Chat Weekly Quota');
+    assert.equal(translatePluginUiText('今日周额度', 'en'), 'Today Weekly');
+    assert.equal(translatePluginUiText('按周额度', 'en'), 'By Weekly Quota');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

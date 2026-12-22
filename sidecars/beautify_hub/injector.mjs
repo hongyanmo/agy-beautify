@@ -3113,6 +3113,31 @@ function pageInstallBeautifyRuntime(
     return '$' + n.toFixed(4);
   };
   const fmtCny = v => '≈ ¥' + Math.round((Number(v) || 0) * 7.25).toLocaleString('en-US');
+  const fmtWeeklyPct = (totalPct, estimatedPct = 0) => {
+    const t = Number(totalPct) || 0;
+    const est = Number(estimatedPct) || 0;
+    if (t <= 0) return '0%';
+    const prefix = est > 0.0001 ? '≈ ' : '';
+    if (t < 0.05) return `${prefix}<0.1%`;
+    if (t < 1) return `${prefix}${t.toFixed(2)}%`;
+    return `${prefix}${t.toFixed(1)}%`;
+  };
+  const buildWeeklyTip = (wq, prefixLabel = '周额度消耗') => {
+    if (!wq || (Number(wq.totalPct) || 0) <= 0) {
+      return uiTr('当前周周期暂无可归因的周额度消耗（若刚开始追踪，请等配额变化）', 'No attributable weekly quota drop in the current cycle yet.');
+    }
+    const parts = [
+      uiTr(
+        `${prefixLabel}：${fmtWeeklyPct(wq.totalPct, wq.estimatedPct)}（实测 ${Number(wq.measuredPct || 0).toFixed(2)}% · 估算 ${Number(wq.estimatedPct || 0).toFixed(2)}%）`,
+        `${prefixLabel}: ${fmtWeeklyPct(wq.totalPct, wq.estimatedPct)} (measured ${Number(wq.measuredPct || 0).toFixed(2)}% · est. ${Number(wq.estimatedPct || 0).toFixed(2)}%)`,
+      ),
+    ];
+    const poolEntries = Object.values(wq.byPool || {}).filter(p => (Number(p?.totalPct) || 0) > 0);
+    for (const p of poolEntries) {
+      parts.push(`${p.name}: ${fmtWeeklyPct(p.totalPct, p.estimatedPct)}`);
+    }
+    return parts.join('\n');
+  };
   const escHtml = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const fmtResetTime = (iso, compact = false) => {
     if (!iso) return '';
@@ -4331,16 +4356,36 @@ function pageInstallBeautifyRuntime(
       bar.className = 'bar';
       bar.innerHTML = `<i style="width:${pct}%"></i>`;
       box.append(head, bar);
+      const sessionTok = Number(ctx.sessionTokens ?? 0);
+      const sessionUsd = Number(ctx.sessionCostUsd ?? 0);
+      const sessionTitle = sessionTok > 0
+        ? uiTr(
+            `本会话累计消耗 ${sessionTok.toLocaleString()} tokens（共 ${ctx.requestCount || 0} 次调用${sessionUsd > 0 ? ` · 估算 ${fmtUsd(sessionUsd)}` : ''}）`,
+            `Cumulative session usage: ${sessionTok.toLocaleString()} tokens (${ctx.requestCount || 0} requests${sessionUsd > 0 ? ` · est. ${fmtUsd(sessionUsd)}` : ''})`,
+          )
+        : '';
+      const activeCid = String(ctx.conversationId || telemetry?.taskMonitor?.conversationId || '').trim();
+      const dashWeekly = telemetry?.dashboard?.weeklyQuota || null;
+      const convWeekly = (activeCid && dashWeekly?.byConv?.[activeCid]) || null;
+      const convWeeklyVal = convWeekly
+        ? fmtWeeklyPct(convWeekly.totalPct, convWeekly.estimatedPct)
+        : (dashWeekly?.pools?.length ? '0%' : '—');
+      const convWeeklyTip = convWeekly
+        ? buildWeeklyTip(convWeekly, uiTr('当前对话本周期周额度', 'Current chat weekly quota'))
+        : uiTr('当前对话在本周周期暂无周额度消耗记录（首次启用后，每次周额度下降都会自动实测记录）', 'No weekly quota drop recorded for this conversation in the current cycle yet.');
       const rows = [
         ['缓存读取', `${fmtTok(ctx.cachedIn || 0)}${ctx.cacheHitPct != null ? ` (${ctx.cacheHitPct}%)` : ''}`],
         ['未缓存输入', fmtTok(ctx.uncachedIn || 0)],
         ['思考 Token', fmtTok(ctx.thinkTokens || 0)],
         ['回复输出', fmtTok(ctx.replyTokens || 0)],
         ['最近生成速率', ctx.speedTokPerSec ? `${ctx.speedTokPerSec} tok/s` : '—'],
+        ['会话 Token 消耗', fmtTok(sessionTok), sessionTitle],
+        ['当前对话周额度', convWeeklyVal, convWeeklyTip],
       ];
-      for (const [k, v] of rows) {
+      for (const [k, v, tip] of rows) {
         const r = document.createElement('div');
         r.className = 'u-row';
+        if (tip) r.title = tip;
         r.innerHTML = `<span class="muted">${k}</span><span>${v}</span>`;
         box.appendChild(r);
       }
@@ -6645,7 +6690,8 @@ function pageInstallBeautifyRuntime(
                 const v = monitorChartMode === 'usd' ? d.costUsd : d.tokens;
                 const h = v > 0 ? Math.max(8, Math.round((v / maxBarVal) * 136)) : 4;
                 const topTxt = v > 0 ? (monitorChartMode === 'usd' ? fmtUsd(v) : fmtTok(v)) : '';
-                const tip = `${d.date}\n美元：${fmtUsd(d.costUsd)} (${fmtCny(d.costUsd)})\nToken：${fmtTok(d.tokens)}\n调用：${d.requests} 次 · ${d.sessions} 个会话`;
+                const wqTxt = d.weeklyPct > 0 ? `\n周额度：${fmtWeeklyPct(d.weeklyPct, d.weeklyEstimatedPct)}` : '';
+                const tip = `${d.date}\n美元：${fmtUsd(d.costUsd)} (${fmtCny(d.costUsd)})\nToken：${fmtTok(d.tokens)}${wqTxt}\n调用：${d.requests} 次 · ${d.sessions} 个会话`;
                 return `<div class="c-col" title="${escHtml(tip)}">
                   <div class="c-val">${topTxt}</div>
                   <div class="c-bar" style="height:${h}px;opacity:${v > 0 ? 1 : 0.25}"></div>
@@ -6690,7 +6736,8 @@ function pageInstallBeautifyRuntime(
                     const v = monitorHeatMode === 'usd' ? d.costUsd : d.tokens;
                     const lv = v <= 0 ? 0 : v <= maxHeat * 0.25 ? 1 : v <= maxHeat * 0.5 ? 2 : v <= maxHeat * 0.78 ? 3 : 4;
                     const sel = d.date === monitorSelectedDay ? ' sel' : '';
-                    const tip = `${d.date} · 美元 ${fmtUsd(d.costUsd)} · Token ${fmtTok(d.tokens)} · ${d.requests} 次调用`;
+                    const wqInline = d.weeklyPct > 0 ? ` · 周额度 ${fmtWeeklyPct(d.weeklyPct, d.weeklyEstimatedPct)}` : '';
+                    const tip = `${d.date} · 美元 ${fmtUsd(d.costUsd)} · Token ${fmtTok(d.tokens)}${wqInline} · ${d.requests} 次调用`;
                     return `<div class="h-cell lv${lv}${sel}" data-day="${d.date}" title="${escHtml(tip)}"></div>`;
                   }).join('')}</div>`).join('')}
                 </div>
@@ -6698,7 +6745,7 @@ function pageInstallBeautifyRuntime(
             </div>
             <div class="heat-foot">
               <span id="monHeatInfo">${activeDayObj
-                ? `<b>${activeDayObj.date}</b> · 美元 <b>${fmtUsd(activeDayObj.costUsd)}</b> · Token <b>${fmtTok(activeDayObj.tokens)}</b> · ${activeDayObj.requests} 次调用 · ${activeDayObj.sessions} 个会话`
+                ? `<b>${activeDayObj.date}</b> · 美元 <b>${fmtUsd(activeDayObj.costUsd)}</b> · Token <b>${fmtTok(activeDayObj.tokens)}</b>${activeDayObj.weeklyPct > 0 ? ` · 周额度 <b>${fmtWeeklyPct(activeDayObj.weeklyPct, activeDayObj.weeklyEstimatedPct)}</b>` : ''} · ${activeDayObj.requests} 次调用 · ${activeDayObj.sessions} 个会话`
                 : '暂无活跃记录'}</span>
               <span class="heat-scale">
                 少
@@ -6731,12 +6778,22 @@ function pageInstallBeautifyRuntime(
             }).join('') : `<div style="color:${textMuted};padding:20px 0;text-align:center;">该时段暂无模型调用记录</div>`}
             ${(() => {
               const qGroups = collectQuotaWindows(quotas);
+              const wqSummary = dash?.weeklyQuota || null;
               if (!qGroups.length) return '';
+              const todayPoolMap = new Map((wqSummary?.todayByPool || []).map(p => [p.name, p]));
               return `<div class="quota-strip">
-                <div style="font-size:11.5px;font-weight:700;color:${textMain};margin-bottom:8px;">实时配额与重置时间</div>
+                <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin-bottom:8px;">
+                  <div style="font-size:11.5px;font-weight:700;color:${textMain};">实时配额与重置时间</div>
+                  ${wqSummary ? `<div style="font-size:10.5px;color:${textSub};" title="${escHtml(uiTr(`今日周额度实测 ${Number(wqSummary.todayMeasuredPct || 0).toFixed(2)}% · 估算 ${Number(wqSummary.todayEstimatedPct || 0).toFixed(2)}%`, `Today weekly quota measured ${Number(wqSummary.todayMeasuredPct || 0).toFixed(2)}% · est. ${Number(wqSummary.todayEstimatedPct || 0).toFixed(2)}%`))}">今日周额度：<b style="color:${textMain};">${fmtWeeklyPct(wqSummary.todayUsedPct, wqSummary.todayEstimatedPct)}</b></div>` : ''}
+                </div>
                 <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;">
-                  ${qGroups.slice(0, 2).map(g => `<div style="padding:8px 10px;border-radius:11px;background:${subCardBg};border:1px solid ${dark ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.07)'};">
-                    <div style="font-size:11.5px;font-weight:700;color:${textMain};margin-bottom:6px;">${escHtml(g.name)}</div>
+                  ${qGroups.slice(0, 2).map(g => {
+                    const tp = todayPoolMap.get(g.name);
+                    return `<div style="padding:8px 10px;border-radius:11px;background:${subCardBg};border:1px solid ${dark ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.07)'};">
+                    <div style="display:flex;justify-content:space-between;align-items:baseline;gap:6px;margin-bottom:6px;">
+                      <span style="font-size:11.5px;font-weight:700;color:${textMain};">${escHtml(g.name)}</span>
+                      ${tp ? `<span style="font-size:10px;color:${textMuted};" title="${escHtml(uiTr(`今日实测 ${Number(tp.todayMeasuredPct || 0).toFixed(2)}% · 估算 ${Number(tp.todayEstimatedPct || 0).toFixed(2)}%`, `Today measured ${Number(tp.todayMeasuredPct || 0).toFixed(2)}% · est. ${Number(tp.todayEstimatedPct || 0).toFixed(2)}%`))}">今日 ${fmtWeeklyPct(tp.todayUsedPct, tp.todayEstimatedPct)}</span>` : ''}
+                    </div>
                     ${g.windows.map(w => {
                       const rst = fmtResetTime(w.resetTime, false) || (w.pct >= 100 ? '满额' : '');
                       const col = w.pct <= 20 ? '#ef4444' : w.pct <= 50 ? '#f59e0b' : 'linear-gradient(90deg,#2563eb,#38bdf8,#10b981)';
@@ -6748,7 +6805,8 @@ function pageInstallBeautifyRuntime(
                         <div class="track"><div class="fill" style="width:${w.pct}%;background:${col};"></div></div>
                       </div>`;
                     }).join('')}
-                  </div>`).join('')}
+                  </div>`;
+                  }).join('')}
                 </div>
               </div>`;
             })()}
@@ -6919,6 +6977,7 @@ function pageInstallBeautifyRuntime(
           </div>
           <div class="seg" id="monSort">
             <button type="button" data-s="cost" class="${monitorSort === 'cost' ? 'on' : ''}">按美元</button>
+            <button type="button" data-s="weekly" class="${monitorSort === 'weekly' ? 'on' : ''}">按周额度</button>
             <button type="button" data-s="tokens" class="${monitorSort === 'tokens' ? 'on' : ''}">按 Token</button>
             <button type="button" data-s="recent" class="${monitorSort === 'recent' ? 'on' : ''}">最近更新</button>
             <button type="button" data-s="context" class="${monitorSort === 'context' ? 'on' : ''}">当前上下文</button>
@@ -7022,7 +7081,7 @@ function pageInstallBeautifyRuntime(
         cell.classList.add('sel');
         const d = heatmap.find(x => x.date === monitorSelectedDay);
         if (d && heatInfoEl) {
-          heatInfoEl.innerHTML = `<b>${d.date}</b> · 美元 <b>${fmtUsd(d.costUsd)}</b> · Token <b>${fmtTok(d.tokens)}</b> · ${d.requests} 次调用 · ${d.sessions} 个会话`;
+          heatInfoEl.innerHTML = `<b>${d.date}</b> · 美元 <b>${fmtUsd(d.costUsd)}</b> · Token <b>${fmtTok(d.tokens)}</b>${d.weeklyPct > 0 ? ` · 周额度 <b>${fmtWeeklyPct(d.weeklyPct, d.weeklyEstimatedPct)}</b>` : ''} · ${d.requests} 次调用 · ${d.sessions} 个会话`;
         }
       };
     }
@@ -7123,6 +7182,7 @@ function pageInstallBeautifyRuntime(
           return `${c.title} ${c.workspace} ${c.model} ${c.id}`.toLowerCase().includes(q);
         });
         const sorted = [...filtered].sort((a, c2) => {
+          if (monitorSort === 'weekly') return (c2.weeklyPct || 0) - (a.weeklyPct || 0);
           if (monitorSort === 'tokens') return c2.tokens - a.tokens;
           if (monitorSort === 'recent') return (c2.lastUpdatedMs || 0) - (a.lastUpdatedMs || 0);
           if (monitorSort === 'context') return (c2.contextPct || 0) - (a.contextPct || 0);
@@ -7146,6 +7206,7 @@ function pageInstallBeautifyRuntime(
               ${buildContextRingSvg(c.contextPct, fmtTok(c.usedContext), trackBg, textMain, textMuted)}
               <div class="sess-metrics">
                 <div class="sm-row"><span class="sm-k">美元</span><span class="sm-usd">${fmtUsd(c.costUsd)}</span></div>
+                <div class="sm-row" title="${escHtml(buildWeeklyTip({ totalPct: c.weeklyPct, measuredPct: c.weeklyMeasuredPct, estimatedPct: c.weeklyEstimatedPct, byPool: c.weeklyByPool }, uiTr('本周期周额度', 'Cycle weekly quota')))}"><span class="sm-k">周额度</span><span class="sm-v">${fmtWeeklyPct(c.weeklyPct, c.weeklyEstimatedPct)}</span></div>
                 <div class="sm-row"><span class="sm-k">总 Token</span><span class="sm-v">${fmtTok(c.tokens)}</span></div>
                 <div class="sm-row"><span class="sm-k">轮次 / 工具</span><span class="sm-v">${c.turns || 0} 轮 · ${c.toolCalls || 0} 工具</span></div>
                 <div class="sm-row"><span class="sm-k">活跃时长</span><span class="sm-v">${fmtDur(c.activeSec)}</span></div>
