@@ -11,9 +11,11 @@ export function createSidebarHtml() {
     /* Use --agy-* prefixed tokens so Antigravity preload.js shadcn variables (like --muted: rgba(255,255,255,0.05)) NEVER collide with text colors */
     :root,
     html[data-ui-theme="dark"] {
+      color-scheme: dark;
       --agy-bg: #0b101d;
       --agy-card: #141c2f;
       --agy-card-alt: rgba(255, 255, 255, 0.06);
+      --agy-select-bg: #111827;
       --agy-border: rgba(148, 163, 184, 0.24);
       --agy-text: #f8fafc;
       --agy-text-sub: #cbd5e1;
@@ -26,9 +28,11 @@ export function createSidebarHtml() {
       --agy-err: #f87171;
     }
     html[data-ui-theme="light"] {
+      color-scheme: light;
       --agy-bg: #f3f6fc;
       --agy-card: #ffffff;
       --agy-card-alt: #eef2f9;
+      --agy-select-bg: #ffffff;
       --agy-border: rgba(15, 23, 42, 0.13);
       --agy-text: #0f172a;
       --agy-text-sub: #334155;
@@ -41,9 +45,11 @@ export function createSidebarHtml() {
       --agy-err: #dc2626;
     }
     html[data-ui-skin="cyberpunk"] {
+      color-scheme: dark;
       --agy-bg: #05060c;
       --agy-card: #0c0e1c;
       --agy-card-alt: rgba(0, 245, 255, 0.08);
+      --agy-select-bg: #0a0c1a;
       --agy-border: rgba(0, 245, 255, 0.28);
       --agy-text: #eef6ff;
       --agy-text-sub: #d7c7ff;
@@ -59,9 +65,11 @@ export function createSidebarHtml() {
     html[data-ui-skin="cyberpunk"] .preset-card,
     html[data-ui-skin="cyberpunk"] .btn { border-radius: 6px; }
     html[data-ui-skin="organic-biophilic"] {
+      color-scheme: light;
       --agy-bg: #f5f1e8;
       --agy-card: #fcf9f2;
       --agy-card-alt: #ebe3d2;
+      --agy-select-bg: #fcf9f2;
       --agy-border: #d8ceba;
       --agy-text: #2c3623;
       --agy-text-sub: #465339;
@@ -196,9 +204,13 @@ export function createSidebarHtml() {
       white-space: pre-wrap; word-break: break-word; line-height: 1.45;
     }
     .dsh-select {
-      width: 100%; border: 1px solid var(--agy-border); background: var(--agy-input-bg);
+      width: 100%; border: 1px solid var(--agy-border); background: var(--agy-select-bg);
       color: var(--agy-text); border-radius: 9px; padding: 7px 9px; font-size: 11.5px;
       outline: none;
+    }
+    select option, select optgroup, .dsh-select option, .dsh-select optgroup {
+      background-color: var(--agy-select-bg);
+      color: var(--agy-text);
     }
     .dsh-select:focus { border-color: var(--agy-accent); }
     .dsh-role-row {
@@ -521,6 +533,48 @@ export function createSidebarHtml() {
       display: inline-flex; align-items: center; justify-content: center;
     }
     .qr-frame svg { display: block; border-radius: 4px; }
+    .wx-thread { display: flex; flex-direction: column; gap: 14px; margin-top: 8px; }
+    .wx-turn { display: flex; flex-direction: column; gap: 10px; }
+    .wx-time-div { text-align: center; font-size: 10px; color: var(--agy-text-muted); opacity: .72; font-variant-numeric: tabular-nums; }
+    .wx-eng { display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 999px; font-size: 9.8px; font-weight: 600; }
+    .wx-eng.codex { background: rgba(16,185,129,0.14); color: var(--agy-ok); }
+    .wx-eng.dsh { background: rgba(99,102,241,0.15); color: #818cf8; }
+    .wx-eng.api { background: rgba(245,158,11,0.15); color: var(--agy-warn); }
+    .wx-row { display: flex; align-items: flex-start; gap: 8px; }
+    .wx-row.out { justify-content: flex-end; }
+    .wx-row.in { justify-content: flex-start; }
+    .wx-avatar { width: 24px; height: 24px; border-radius: 50%; flex-shrink: 0; margin-top: 2px; display: grid; place-items: center; font-size: 10.5px; font-weight: 700; }
+    .wx-avatar.out { background: rgba(99,102,241,0.18); color: var(--agy-text); }
+    .wx-avatar.in.codex { background: rgba(16,185,129,0.16); color: var(--agy-ok); }
+    .wx-avatar.in.dsh { background: rgba(99,102,241,0.16); color: #818cf8; }
+    .wx-avatar.in.api { background: rgba(245,158,11,0.16); color: var(--agy-warn); }
+    .wx-col { display: flex; flex-direction: column; min-width: 0; }
+    .wx-col.out { align-items: flex-end; max-width: 86%; }
+    .wx-col.in { align-items: flex-start; flex: 1; max-width: 88%; }
+    .wx-sender { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; font-size: 10.5px; color: var(--agy-text-muted); margin-bottom: 4px; }
+    .wx-sender.out { justify-content: flex-end; }
+    .wx-sender-name { font-weight: 600; color: var(--agy-text); font-size: 11px; }
+    .wx-bubble { border-radius: 13px; font-size: 11.5px; line-height: 1.56; word-break: break-word; max-width: 100%; border: 1px solid var(--agy-border); overflow: hidden; }
+    .wx-bubble.out { padding: 8px 11px; background: rgba(99,102,241,0.16); border-color: rgba(129,140,248,0.28); border-top-right-radius: 4px; color: var(--agy-text); }
+    .wx-bubble.in { background: var(--agy-card-alt); border-top-left-radius: 4px; width: 100%; color: var(--agy-text); }
+    .wx-bubble.in.err { border-color: rgba(248,113,113,0.45); color: var(--agy-err); }
+    .wx-task-txt { white-space: pre-wrap; }
+    .wx-steps { width: 100%; border-bottom: 1px solid var(--agy-border); background: rgba(0,0,0,0.12); font-size: 10.5px; }
+    .wx-steps summary { padding: 6px 10px; cursor: pointer; font-weight: 500; color: var(--agy-text-muted); user-select: none; }
+    .wx-steps-list { padding: 5px 10px 7px; display: flex; flex-direction: column; gap: 3px; max-height: 130px; overflow-y: auto; }
+    .wx-step { display: flex; align-items: baseline; gap: 6px; font-size: 10.2px; line-height: 1.4; padding-left: 7px; border-left: 1.5px solid var(--agy-border); word-break: break-word; }
+    .wx-step-k { flex-shrink: 0; font-size: 9.8px; font-weight: 600; color: var(--agy-text-muted); min-width: 24px; }
+    .wx-md-wrap { padding: 9px 11px; }
+    .wx-md p { margin: 0 0 5px; }
+    .wx-md p:last-child { margin-bottom: 0; }
+    .wx-md pre { margin: 5px 0; padding: 7px 9px; border-radius: 7px; overflow-x: auto; background: var(--agy-input-bg); border: 1px solid var(--agy-border); font-size: 10.2px; }
+    .wx-md code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 10.4px; }
+    .wx-foot-in { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-top: 4px; font-size: 10px; color: var(--agy-text-muted); }
+    .wx-acts { display: flex; gap: 10px; align-items: center; }
+    .wx-act-link { border: 0; background: transparent; color: var(--agy-text-muted); padding: 0; font-size: 10.5px; font-weight: 500; cursor: pointer; font-family: inherit; }
+    .wx-act-link:hover { color: var(--agy-text); }
+    .wx-act-link.danger { color: var(--agy-err); }
+    .wx-expand-btn { margin-top: 5px; border: 0; background: transparent; color: var(--agy-accent); font-size: 10.5px; font-weight: 600; padding: 0; cursor: pointer; font-family: inherit; }
   </style>
 </head>
 <body>
@@ -841,6 +895,126 @@ export function createSidebarHtml() {
         </details>
       </div>
 
+      <div class="card" id="cardThoughtTranslate">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
+          <h3 style="margin:0;">实时思维链翻译</h3>
+          <span class="badge" id="thoughtTrStatusBadge">已关闭</span>
+        </div>
+        <div style="margin-bottom:8px;">
+          <div class="sub-txt" style="margin-bottom:4px;">翻译作用范围</div>
+          <div class="seg" id="segThoughtTrScope">
+            <button type="button" data-trscope="live">仅实时卡片</button>
+            <button type="button" data-trscope="native">仅原生思考块</button>
+            <button type="button" data-trscope="both">两者都要</button>
+          </div>
+        </div>
+        <div style="margin-bottom:8px;">
+          <div class="sub-txt" style="margin-bottom:4px;">翻译引擎</div>
+          <div class="seg" id="segThoughtTrMode">
+            <button type="button" data-trmode="off">关闭</button>
+            <button type="button" data-trmode="machine">免费机翻</button>
+            <button type="button" data-trmode="ai">AI 润色</button>
+          </div>
+        </div>
+        <div style="margin-bottom:8px;">
+          <div class="sub-txt" style="margin-bottom:4px;">默认显示视图（卡片内也可一键切换）</div>
+          <div class="seg" id="segThoughtTrView">
+            <button type="button" data-trview="translated">仅译文</button>
+            <button type="button" data-trview="bilingual">中英双语</button>
+            <button type="button" data-trview="raw">仅原文</button>
+          </div>
+        </div>
+        <div style="margin-bottom:8px;">
+          <div class="sub-txt" style="margin-bottom:4px;">流式翻译策略</div>
+          <div class="seg" id="segThoughtTrStreamPolicy">
+            <button type="button" data-trstream="hybrid">混合流式</button>
+            <button type="button" data-trstream="realtime">实时直调</button>
+            <button type="button" data-trstream="settled">停顿再译</button>
+          </div>
+          <div class="sub-txt" style="margin-top:3px;font-size:10.5px;">混合流式：AI 模式下边出边用机翻秒出预览，停顿或结束后再用 AI 一次性精修，兼顾速度与省 Token。</div>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;">
+          <span class="sub-txt">目标语言</span>
+          <select id="selThoughtTrLang" style="padding:5px 8px;border-radius:8px;border:1px solid var(--agy-border);background:var(--agy-select-bg);color:var(--agy-text);font-size:11.5px;outline:none;">
+            <option value="zh-CN">简体中文 (zh-CN)</option>
+            <option value="zh-TW">繁體中文 (zh-TW)</option>
+            <option value="en">English (en)</option>
+            <option value="ja">日本語 (ja)</option>
+            <option value="ko">한국어 (ko)</option>
+          </select>
+        </div>
+        <div class="toggle-row" style="padding:5px 0;">
+          <div>
+            <div class="toggle-title" style="font-size:12px;">任务完成后保留思考译文卡片</div>
+            <div class="toggle-sub">避免回答结束瞬间消失，支持翻看本轮多段思考与手动关闭</div>
+          </div>
+          <input type="checkbox" id="chkThoughtTrKeepAfterDone" />
+        </div>
+        <details class="advanced" id="thoughtTrAiDetails">
+          <summary><span>AI 润色接口配置（OpenAI 兼容 API）</span></summary>
+          <div style="margin-top:8px;display:flex;flex-direction:column;gap:7px;">
+            <div style="display:flex;gap:4px;flex-wrap:wrap;" id="thoughtTrPresets">
+              <button type="button" class="btn" style="padding:3px 7px;font-size:10.5px;" data-trpreset="gemini">Gemini</button>
+              <button type="button" class="btn" style="padding:3px 7px;font-size:10.5px;" data-trpreset="deepseek">DeepSeek</button>
+              <button type="button" class="btn" style="padding:3px 7px;font-size:10.5px;" data-trpreset="siliconflow">硅基流动</button>
+              <button type="button" class="btn" style="padding:3px 7px;font-size:10.5px;" data-trpreset="openai">OpenAI</button>
+              <button type="button" class="btn" style="padding:3px 7px;font-size:10.5px;" data-trpreset="openrouter">OpenRouter</button>
+              <button type="button" class="btn" style="padding:3px 7px;font-size:10.5px;" data-trpreset="ollama">本地 Ollama</button>
+            </div>
+            <div id="thoughtTrConnWrap" style="display:none;align-items:center;justify-content:space-between;gap:8px;">
+              <span class="sub-txt">复用已有接口</span>
+              <select id="selThoughtTrConn" style="flex:1;min-width:0;padding:5px 8px;border-radius:8px;border:1px solid var(--agy-border);background:var(--agy-select-bg);color:var(--agy-text);font-size:11.5px;outline:none;">
+                <option value="">独立填写下方地址与密钥</option>
+              </select>
+            </div>
+            <input type="text" id="inpThoughtTrBaseUrl" placeholder="API Base URL，如 https://api.deepseek.com/v1" />
+            <div class="row-actions" style="margin-top:0;">
+              <input type="text" id="inpThoughtTrModel" placeholder="模型 ID，如 gemini-3.5-flash-lite / deepseek-chat" />
+              <button type="button" class="btn" id="btnThoughtTrFetchModels">🔄 拉取模型</button>
+            </div>
+            <select id="selThoughtTrModelList" style="display:none;width:100%;padding:6px 8px;border-radius:8px;border:1px solid var(--agy-border);background:var(--agy-select-bg);color:var(--agy-text);font-size:11.5px;outline:none;">
+              <option value="">请先点击右侧「拉取模型」获取列表</option>
+            </select>
+            <div class="row-actions" style="margin-top:0;">
+              <input type="password" id="inpThoughtTrApiKey" placeholder="当前接口 API Key（按接口地址独立保存，留空保持不变）" />
+              <button type="button" class="btn" id="btnThoughtTrClearKey">清除</button>
+            </div>
+            <div class="sub-txt" id="thoughtTrKeyHint">未保存独立密钥</div>
+            <div class="sub-txt" id="thoughtTrDirtyHint" style="display:none;color:var(--agy-warn);font-weight:600;">⚠ 接口配置有未保存修改，请点击下方「保存 AI 配置」生效</div>
+            <div>
+              <div class="sub-txt" style="margin-bottom:4px;">AI 润色风格</div>
+              <div class="seg" id="segThoughtTrStyle">
+                <button type="button" data-trstyle="technical">工程手稿</button>
+                <button type="button" data-trstyle="concise">精简摘要</button>
+              </div>
+            </div>
+            <div class="toggle-row" style="padding:4px 0;">
+              <div>
+                <div class="toggle-title" style="font-size:12px;">降低翻译模型自身推理开销</div>
+                <div class="toggle-sub">对 Gemini / OpenAI 等接口发送 minimal 推理档位，不支持时自动回退</div>
+              </div>
+              <input type="checkbox" id="chkThoughtTrDisableThinking" />
+            </div>
+            <div class="toggle-row" style="padding:4px 0;">
+              <div>
+                <div class="toggle-title" style="font-size:12px;">AI 失败时自动降级免费机翻</div>
+                <div class="toggle-sub">未填 Key、限流或超时时自动切换 Google / Bing 机翻</div>
+              </div>
+              <input type="checkbox" id="chkThoughtTrFallback" />
+            </div>
+            <div class="row-actions" style="margin-top:2px;">
+              <button type="button" class="btn primary" id="btnThoughtTrSave">💾 保存 AI 配置</button>
+            </div>
+          </div>
+        </details>
+        <div class="row-actions" style="margin-top:9px;flex-wrap:wrap;">
+          <button type="button" class="btn" id="btnThoughtTrTest">🧪 测试当前引擎</button>
+          <button type="button" class="btn" id="btnThoughtTrClearCache">🧹 清空翻译缓存</button>
+        </div>
+        <div class="sub-txt" id="thoughtTrCacheHint" style="margin-top:6px;">内存译文缓存：0 条 / 0 段（仅存内存，重启自动清零）</div>
+        <div id="thoughtTrTestOut" class="sub-txt" style="display:none;margin-top:7px;padding:7px 9px;border-radius:8px;background:var(--agy-card-alt);border:1px solid var(--agy-border);line-height:1.5;white-space:pre-wrap;word-break:break-word;"></div>
+      </div>
+
       <div class="card">
         <h3>快捷方式与网络代理</h3>
         <div class="sub-txt" style="line-height:1.5;">Antigravity 2.39+ 已原生支持系统代理，日常无需免 TUN；若仅需启用汉化/美化/仪表盘，修复默认快捷方式即可。</div>
@@ -952,11 +1126,11 @@ export function createSidebarHtml() {
       <!-- Card 1: Clean Essentials for Multi-Backend External Subagent -->
       <div class="card">
         <h3>
-          <span>🤖 多后端外部子代理省流</span>
+          <span>🤖 外部子代理协作</span>
           <span id="dshStatusBadge" class="badge">未开启</span>
         </h3>
         <div class="sub-txt" style="line-height:1.45;margin-bottom:8px;">
-          默认关闭 · 零侵入官方通道，支持 DeepSeek CLI、官方 Codex CLI 与 OpenAI 兼容 API。
+          默认关闭 · 零侵入官方通道，支持官方 Codex CLI、DeepSeek CLI 与 OpenAI 兼容 API。
         </div>
 
         <div class="toggle-row" style="margin-top:2px;">
@@ -1037,10 +1211,23 @@ export function createSidebarHtml() {
           </div>
 
           <div style="margin-top:8px;">
-            <div class="sub-txt" style="margin-bottom:4px;">3. 选择当前默认子模型并一键测通</div>
+            <div class="sub-txt" style="margin-bottom:4px;">3. 选择当前默认子模型、思考强度并测通</div>
             <div class="row-actions" style="gap:6px;">
               <select id="selExtDefaultModel" class="dsh-select" style="flex:1;min-width:0;"></select>
               <button id="btnExtPing" type="button" class="btn primary" style="white-space:nowrap;">⚡ 测通</button>
+            </div>
+            <div class="row-actions" style="gap:6px;margin-top:5px;">
+              <span class="sub-txt" style="white-space:nowrap;">思考强度</span>
+              <select id="selExtReasoningEffort" class="dsh-select" style="flex:1;min-width:0;">
+                <option value="">默认（跟随配置）</option>
+                <option value="none">None · 关闭推理</option>
+                <option value="minimal">Minimal · 极简</option>
+                <option value="low">Low · 轻量</option>
+                <option value="medium">Medium · 均衡</option>
+                <option value="high">High · 深度</option>
+                <option value="xhigh">XHigh · 超深度</option>
+                <option value="max">Max · 极限推理</option>
+              </select>
             </div>
             <div id="dshPingMsg" class="sub-txt" style="margin-top:5px;"></div>
           </div>
@@ -1072,13 +1259,13 @@ export function createSidebarHtml() {
         <div id="dshBreakerBanner" class="dsh-breaker" style="margin-top:8px;"></div>
       </div>
 
-      <!-- Card 2: Live Subagent Execution Monitor -->
+      <!-- Card 2: Conversational Subagent Execution History -->
       <div class="card">
         <h3>
-          <span>📡 实时运行监控</span>
+          <span>💬 外部子代理对话记录</span>
           <button id="btnExtClearJobs" type="button" class="btn">清空历史</button>
         </h3>
-        <div id="dshJobList" class="sub-txt">暂无执行记录。点上方「一键编排配方」填入提示词即可开始协作。</div>
+        <div id="dshJobList" class="sub-txt">暂无对话记录。点上方「一键编排配方」填入提示词即可开始省流协作。</div>
         <details class="advanced">
           <summary><span>运行统计明细</span></summary>
           <div class="stats-grid" style="margin-top:8px;">
@@ -1111,8 +1298,8 @@ export function createSidebarHtml() {
           </div>
           <div class="toggle-row">
             <div>
-              <div class="toggle-title">在对话底栏挂载「🤖 DSH」快捷浮窗</div>
-              <div class="toggle-sub">方便在对话框内快速拨动开关与看实时日志</div>
+              <div class="toggle-title">在对话底栏挂载「🤖 外部子代理」快捷入口与对话侧栏</div>
+              <div class="toggle-sub">方便在对话框内快速开关并展开微信式协作对话</div>
             </div>
             <input id="chkExtModuleEnabled" type="checkbox" />
           </div>
@@ -1225,7 +1412,7 @@ export function createSidebarHtml() {
           </details>
 
           <details class="advanced" style="margin-top:8px;" id="dshAttrCard">
-            <summary>🧭 主模型 vs DSH 协同分工账单（<span id="dshTriggerBadge">等待记录</span>）</summary>
+            <summary>🧭 主模型 vs 外部子代理协同分工账单（<span id="dshTriggerBadge">等待记录</span>）</summary>
             <div class="attr-grid" style="margin-top:7px;">
               <div class="attr-box main">
                 <div class="attr-title"><span>🧠 主模型直做</span><span id="attrMainModel" class="muted" style="font-size:10px;">-</span></div>
@@ -1234,7 +1421,7 @@ export function createSidebarHtml() {
                 <div id="attrMainCats" class="attr-chips"></div>
               </div>
               <div class="attr-box dsh">
-                <div class="attr-title"><span>🤖 DSH 子代理</span><span id="attrDshRuns" class="muted" style="font-size:10px;">0 次</span></div>
+                <div class="attr-title"><span>🤖 外部子代理</span><span id="attrDshRuns" class="muted" style="font-size:10px;">0 次</span></div>
                 <div id="attrDshTok" class="attr-num">0 tok</div>
                 <div id="attrDshSub" class="attr-sub">主动 0 / 手动 0 · 缓存 --</div>
                 <div id="attrDshCats" class="attr-chips"></div>
@@ -1245,7 +1432,7 @@ export function createSidebarHtml() {
               <div id="attrBarDsh" class="attr-bar-dsh" style="width:0%;"></div>
             </div>
             <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:10.3px;color:var(--agy-text-sub);margin-bottom:5px;">
-              <span id="attrSplitTxt">主模型 100% / DSH 分担 0%</span>
+              <span id="attrSplitTxt">主模型 100% / 外部子代理分担 0%</span>
               <button id="btnCopyTaskMonitor" type="button" class="btn" style="padding:2px 7px;font-size:10.5px;">📋 复制账单</button>
             </div>
             <div id="dshAttrTimeline" class="attr-tl"><div class="sub-txt">当前会话尚无记录。</div></div>

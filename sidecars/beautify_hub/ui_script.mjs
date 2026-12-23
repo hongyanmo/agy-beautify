@@ -986,6 +986,100 @@ function renderSettingsAndWallpapers(data) {
     b.classList.toggle('active', b.dataset.cap === (s.compactCapsule || 'auto'));
   }
 
+  // Live Thought Chain Translator Controls
+  const trMode = s.thoughtTranslateMode || 'off';
+  const trScope = s.thoughtTranslateScope || 'live';
+  const trView = s.thoughtTranslateView || 'translated';
+  const trStream = s.thoughtTranslateStreamPolicy || 'hybrid';
+  const trLang = s.thoughtTranslateTargetLang || 'zh-CN';
+  const trStyle = s.thoughtTranslateAiStyle || 'technical';
+  const trBadge = document.getElementById('thoughtTrStatusBadge');
+  if (trBadge) {
+    trBadge.textContent = trMode === 'ai' ? 'AI 润色' : trMode === 'machine' ? '免费机翻' : '已关闭';
+    trBadge.className = 'badge ' + (trMode === 'off' ? '' : 'ok');
+  }
+  for (const b of document.querySelectorAll('#segThoughtTrScope button')) {
+    b.classList.toggle('active', b.dataset.trscope === trScope);
+  }
+  for (const b of document.querySelectorAll('#segThoughtTrMode button')) {
+    b.classList.toggle('active', b.dataset.trmode === trMode);
+  }
+  for (const b of document.querySelectorAll('#segThoughtTrView button')) {
+    b.classList.toggle('active', b.dataset.trview === trView);
+  }
+  for (const b of document.querySelectorAll('#segThoughtTrStreamPolicy button')) {
+    b.classList.toggle('active', b.dataset.trstream === trStream);
+  }
+  for (const b of document.querySelectorAll('#segThoughtTrStyle button')) {
+    b.classList.toggle('active', b.dataset.trstyle === trStyle);
+  }
+  const selTrLang = document.getElementById('selThoughtTrLang');
+  if (selTrLang && document.activeElement !== selTrLang) selTrLang.value = trLang;
+  const chkTrKeep = document.getElementById('chkThoughtTrKeepAfterDone');
+  if (chkTrKeep) chkTrKeep.checked = s.thoughtTranslateKeepAfterDone !== false;
+  const chkTrNoThink = document.getElementById('chkThoughtTrDisableThinking');
+  if (chkTrNoThink) chkTrNoThink.checked = s.thoughtTranslateAiDisableThinking !== false;
+  const chkTrFb = document.getElementById('chkThoughtTrFallback');
+  if (chkTrFb) chkTrFb.checked = s.thoughtTranslateAiFallback !== false;
+  const inpTrUrl = document.getElementById('inpThoughtTrBaseUrl');
+  const inpTrModel = document.getElementById('inpThoughtTrModel');
+  const isTrDirty = Boolean(document.getElementById('cardThoughtTranslate')?.dataset?.dirty === '1');
+  if (!isTrDirty) {
+    if (inpTrUrl && document.activeElement !== inpTrUrl) inpTrUrl.value = s.thoughtTranslateAiBaseUrl || '';
+    if (inpTrModel && document.activeElement !== inpTrModel) inpTrModel.value = s.thoughtTranslateAiModel || '';
+  }
+  const trConnWrap = document.getElementById('thoughtTrConnWrap');
+  const selTrConn = document.getElementById('selThoughtTrConn');
+  const apiConns = Array.isArray(s.extSubagentApiConnections) ? s.extSubagentApiConnections : [];
+  if (trConnWrap && selTrConn) {
+    if (apiConns.length > 0) {
+      trConnWrap.style.display = 'flex';
+      if (document.activeElement !== selTrConn) {
+        const prev = s.thoughtTranslateAiConnId || '';
+        selTrConn.innerHTML = '<option value="">独立填写下方地址与密钥</option>';
+        for (const c of apiConns) {
+          const opt = document.createElement('option');
+          opt.value = c.id;
+          opt.textContent = (c.name || c.id) + ' (' + c.baseUrl + ')';
+          selTrConn.appendChild(opt);
+        }
+        selTrConn.value = prev;
+      }
+    } else {
+      trConnWrap.style.display = 'none';
+    }
+  }
+  const trStatus = data.thoughtTranslate || {};
+  const updateTrKeyHintForUrl = rawUrl => {
+    const keyHint = document.getElementById('thoughtTrKeyHint');
+    if (!keyHint) return;
+    const norm = String(rawUrl || '').trim().replace(/\\/+$/, '').toLowerCase();
+    const byUrl = trStatus.keyPreviewsByBaseUrl || {};
+    const matchedPreview = norm && byUrl[norm] ? byUrl[norm] : '';
+    const savedCnt = Number(trStatus.savedKeyCount) || 0;
+    const cntSuffix = savedCnt > 1 ? ('（共已存 ' + savedCnt + ' 个接口密钥）') : '';
+    if (s.thoughtTranslateAiConnId && !isTrDirty) {
+      keyHint.textContent = '🔑 当前复用外部子代理连接「' + s.thoughtTranslateAiConnId + '」的密钥';
+    } else if (matchedPreview) {
+      keyHint.textContent = '🔑 当前接口已存密钥：' + matchedPreview + cntSuffix;
+    } else if (!norm && trStatus.hasApiKey) {
+      keyHint.textContent = '🔑 已保存独立密钥：' + (trStatus.apiKeyPreview || '••••') + cntSuffix;
+    } else if (norm && Object.keys(byUrl).length === 0 && trStatus.hasLegacyApiKey) {
+      keyHint.textContent = '🔑 当前接口已存密钥：' + (trStatus.legacyApiKeyPreview || '••••');
+    } else {
+      keyHint.textContent = '🔑 当前接口未保存密钥（本地 Ollama 可免填）' + cntSuffix;
+    }
+  };
+  updateTrKeyHintForUrl(inpTrUrl ? inpTrUrl.value : (s.thoughtTranslateAiBaseUrl || ''));
+  const cacheHint = document.getElementById('thoughtTrCacheHint');
+  if (cacheHint) {
+    cacheHint.textContent = '📦 内存译文缓存：' + (trStatus.fullCacheSize || 0) + ' 条 / ' + (trStatus.paraCacheSize || 0) + ' 段（仅存内存、上限 240 条，重启自动清零）';
+  }
+  const aiDetails = document.getElementById('thoughtTrAiDetails');
+  if (aiDetails && trMode === 'ai' && !aiDetails.dataset.userTouched) {
+    aiDetails.open = true;
+  }
+
   // Presets
   const pGrid = document.getElementById('presetGrid');
   pGrid.innerHTML = '';
@@ -1189,6 +1283,75 @@ function populateModelSelect(sel, models, selectedKey, { includeInherit = false,
   }
 }
 
+function fmtSideBackendMeta(backend, provider) {
+  const bk = String(backend || '').toLowerCase();
+  const pv = String(provider || '').toLowerCase();
+  if (bk === 'codex-cli' || pv === 'codex-cli') return { mono: 'C', short: 'Codex', cls: 'codex' };
+  if (bk === 'openai-api' || pv.startsWith('api-')) return { mono: 'A', short: 'API', cls: 'api' };
+  return { mono: 'D', short: 'DSH', cls: 'dsh' };
+}
+
+function fmtSideEffort(effort, backend) {
+  const s = String(effort || '').trim().toLowerCase();
+  if (!s || s === 'default') return backend === 'deepseek-harness' ? '标准' : '默认';
+  const m = { none: '无', minimal: '极简', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'XHigh', max: 'Max', ultra: 'Ultra', persistent: 'Persistent', deep: '深度思考', standard: '标准' };
+  return m[s] || effort;
+}
+
+const SIDE_PLACEHOLDER_MODEL_RE = /^(?:no\\s+model(?:\\s+selected)?|select(?:\\s+a)?\\s+model|choose\\s+model|loading\\.{0,3}|未选择?模型|选择模型|未知模型)$/i;
+function cleanSideSender(name, fallback) {
+  const t = String(name || '').replace(/\\s+/g, ' ').trim();
+  return (!t || SIDE_PLACEHOLDER_MODEL_RE.test(t)) ? fallback : t;
+}
+
+function fmtSideRole(role) {
+  const raw = String(role || '').trim();
+  const low = raw.toLowerCase();
+  const map = { research: '调研', coder: '编码', debugger: '排错', tester: '审查', 'default': '', '通用': '', '通用子代理': '', '外部子代理': '' };
+  return Object.prototype.hasOwnProperty.call(map, low) ? map[low] : raw;
+}
+
+function fmtSideStepKind(kind) {
+  const k = String(kind || '').toLowerCase();
+  if (k === 'thinking') return '思考';
+  if (k === 'tool_call') return '调用';
+  if (k === 'tool_result') return '结果';
+  if (k === 'error') return '异常';
+  if (k === 'text') return '输出';
+  return '状态';
+}
+
+function fmtSideTimeShort(ts) {
+  const n = Number(ts) || 0;
+  if (!n) return '';
+  const d = new Date(n);
+  return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+}
+
+function renderSideChatMd(raw) {
+  const src = String(raw || '').replace(/\\r\\n?/g, '\\n');
+  if (!src.trim()) return '';
+  const blocks = [];
+  const tok = src.replace(/\`\`\`([a-zA-Z0-9_-]{0,24})\\n([\\s\\S]*?)\`\`\`/g, (_m, lang, code) => {
+    const idx = blocks.length;
+    blocks.push('<pre><code>' + escText(code.replace(/\\n$/, '')) + '</code></pre>');
+    return '\\n@@WXBLK_' + idx + '@@\\n';
+  });
+  const inl = s => escText(s)
+    .replace(/\`([^\`\\n]{1,180})\`/g, '<code>$1</code>')
+    .replace(/\\*\\*([^*\\n]{1,220})\\*\\*/g, '<strong>$1</strong>');
+  return tok.split('\\n').map(line => {
+    const bm = /^\\s*@@WXBLK_(\\d+)@@\\s*$/.exec(line);
+    if (bm) return blocks[Number(bm[1])] || '';
+    if (!line.trim()) return '';
+    return '<p>' + inl(line) + '</p>';
+  }).join('');
+}
+
+const sideExpandedTasks = new Set();
+const sideExpandedReplies = new Set();
+const sideExpandedSteps = new Set();
+
 function renderExtSubagent(data) {
   const ext = data?.extSubagent;
   if (!ext) return;
@@ -1196,12 +1359,13 @@ function renderExtSubagent(data) {
   const sig = JSON.stringify([
     ext.effective, ext.moduleEnabled, ext.globalEnabled, ext.override, ext.conversationId, ext.isDraft, ext.pendingDraftOverride,
     ext.backend, ext.effectiveBackend, ext.codexCliPath, ext.codexDetected, ext.apiConnections, ext.anyBackendReady,
-    ext.dshAuthMode, ext.dshProvider, ext.dshModel, ext.dshModelKey, ext.modelRoutingPolicy,
+    ext.dshAuthMode, ext.dshProvider, ext.dshModel, ext.dshModelKey, ext.reasoningEffort, ext.activeMainAgent, ext.modelRoutingPolicy,
     ext.orchestrationMode, ext.autoSessionReuse, ext.customDirective, ext.warmSessions,
     ext.rolePresets, ext.permissionMode, ext.timeoutSec, ext.maxConcurrent, ext.cooldownSec,
     ext.dshCliPath, ext.activeWorkspacePath, ext.runningCount, ext.detected, ext.lastPing,
     ext.circuitBreakers, ext.convStats, ext.totalStats, ext.recentJobs,
     ext.catalog?.totalCount, ext.catalog?.freeCount, extModelFilter, extResumeSessionId,
+    [...sideExpandedTasks], [...sideExpandedReplies], [...sideExpandedSteps],
     mon?.main?.totalTokens, mon?.main?.directToolCount, mon?.main?.dshDispatchCount,
     mon?.dsh?.runs, mon?.dsh?.totalTokens, mon?.timeline?.length,
     activeUiLang,
@@ -1454,6 +1618,17 @@ function renderExtSubagent(data) {
       backendFilter: activeBackend === 'deepseek-harness' ? (extModelFilter === 'all' ? '' : 'deepseek-harness') : activeBackend,
     });
   }
+  const selEff = document.getElementById('selExtReasoningEffort');
+  if (selEff && document.activeElement !== selEff) {
+    const ev = String(ext.reasoningEffort || '');
+    if (ev && ![...selEff.options].some(o => o.value === ev)) {
+      const opt = document.createElement('option');
+      opt.value = ev;
+      opt.textContent = fmtSideEffort(ev, activeBackend);
+      selEff.appendChild(opt);
+    }
+    selEff.value = ev;
+  }
   const inpCustomModel = document.getElementById('inpExtCustomModel');
   if (inpCustomModel && document.activeElement !== inpCustomModel && !inpCustomModel.value) {
     inpCustomModel.placeholder = ext.dshModelKey || 'deepseek-official::deepseek-flash';
@@ -1648,53 +1823,180 @@ function renderExtSubagent(data) {
 
   const listEl = document.getElementById('dshJobList');
   if (listEl) {
-    const jobs = Array.isArray(ext.recentJobs) ? ext.recentJobs : [];
+    const rawJobs = Array.isArray(ext.recentJobs) ? ext.recentJobs : [];
+    const jobs = [...rawJobs].slice(0, 10).sort((a, b) => (Number(a.startedAt) || 0) - (Number(b.startedAt) || 0));
     if (!jobs.length) {
-      listEl.innerHTML = '暂无执行记录。你可以直接在上方选定免费子模型亲自派发任务，或开启会话开关让主模型自动编排。';
+      listEl.innerHTML = '暂无对话记录。你可以直接在上方派发任务，或开启会话开关让主模型自动协作。';
     } else {
-      listEl.innerHTML = '';
-      for (const j of jobs.slice(0, 10)) {
-        const box = document.createElement('div');
-        box.className = 'dsh-job ' + (j.status || '');
-        const stTag = j.status === 'running'
-          ? '<span class="cf-tag warn">⏳ 运行中 · ' + escText(j.phase || '') + '</span>'
-          : j.status === 'completed'
-            ? '<span class="cf-tag ok">✓ 已完成</span>'
-            : j.status === 'aborted'
-              ? '<span class="cf-tag muted">🛑 已中止</span>'
-              : '<span class="cf-tag err">✗ ' + escText(j.status || '失败') + '</span>';
+      const activeMain = ext.activeMainAgent || { displayName: '', effort: '' };
+      listEl.innerHTML = '<div class="wx-thread"></div>';
+      const thread = listEl.firstElementChild;
+      let prevStartedAt = 0;
+      for (let ji = 0; ji < jobs.length; ji++) {
+        const j = jobs[ji];
+        const turn = document.createElement('div');
+        turn.className = 'wx-turn';
+        const bkMeta = fmtSideBackendMeta(j.backend, j.provider);
+        const effLbl = fmtSideEffort(j.reasoningEffort, j.backend);
         const durSec = ((j.durationMs || 0) / 1000).toFixed(1) + 's';
         const u = j.usage || {};
         const promptTok = (Number(u.inputTokens) || 0) + (Number(u.cacheReadTokens) || 0) + (Number(u.cacheWriteTokens) || 0);
         const cPct = Number.isFinite(Number(j.cacheHitPct)) ? j.cacheHitPct : (promptTok > 0 ? Math.round(((u.cacheReadTokens || 0) / promptTok) * 100) : 0);
-        const mLabel = (j.provider ? j.provider + '::' : '') + (j.model || '');
-        const freeChip = j.isFreeModel ? ' <span class="cf-tag ok">0x 免费</span>' : '';
-        const pingChip = j.isPing ? ' <span class="cf-tag muted">Ping</span>' : '';
-        const finChip = j.autoFinalized ? ' <span class="cf-tag warn">⏱自动收口</span>' : '';
-        const reuseChip = j.sessionReuseMode === 'auto-sticky'
-          ? ' <span class="cf-tag ok">♻️ 热续接</span>'
-          : j.sessionReuseMode === 'explicit'
-            ? ' <span class="cf-tag ok">💬 续接</span>'
-            : '';
-        const head = document.createElement('div');
-        head.className = 'dsh-job-head';
-        head.innerHTML = '<span>🤖 ' + escText(j.role || '子代理') + ' · <code>' + escText(mLabel) + '</code>' + freeChip + reuseChip + finChip + pingChip + '</span><span>' + stTag + '</span>';
-        box.appendChild(head);
 
-        const sub = document.createElement('div');
-        sub.className = 'dsh-job-sub';
-        sub.textContent = (j.taskPreview || '') + ' · ' + durSec + ' · ' + fmtTok(u.totalTokens || 0) + ' tok' + (promptTok > 0 ? ' (输入缓存 ' + cPct + '%)' : '');
-        box.appendChild(sub);
+        const startedAt = Number(j.startedAt) || 0;
+        if (startedAt > 0 && (ji === 0 || !prevStartedAt || startedAt - prevStartedAt >= 180000)) {
+          const divEl = document.createElement('div');
+          divEl.className = 'wx-time-div';
+          divEl.textContent = fmtSideTimeShort(startedAt);
+          turn.appendChild(divEl);
+        }
+        if (startedAt > 0) prevStartedAt = startedAt;
+
+        const fallbackSender = j.senderKind === 'user' ? '你' : cleanSideSender(activeMain.displayName, '主代理');
+        const senderName = cleanSideSender(j.senderName, fallbackSender);
+        const senderEff = j.senderEffort || (j.senderKind === 'main-agent' && senderName === cleanSideSender(activeMain.displayName, '') ? activeMain.effort : '');
+        const senderTitle = senderEff ? (senderName + ' · ' + senderEff) : senderName;
+        const shortRole = fmtSideRole(j.role);
+        const outCaption = shortRole ? (senderTitle + ' · ' + shortRole) : senderTitle;
+        const taskFull = String(j.taskFull || j.taskPreview || '').trim();
+        const taskLong = taskFull.length > 200;
+        const tExp = sideExpandedTasks.has(j.jobId);
+        const shownTask = (taskLong && !tExp) ? (taskFull.slice(0, 200) + '…') : taskFull;
+
+        const outRow = document.createElement('div');
+        outRow.className = 'wx-row out';
+        const outCol = document.createElement('div');
+        outCol.className = 'wx-col out';
+        const outSender = document.createElement('div');
+        outSender.className = 'wx-sender out';
+        outSender.textContent = outCaption;
+        const outBubble = document.createElement('div');
+        outBubble.className = 'wx-bubble out';
+        const outTxt = document.createElement('div');
+        outTxt.className = 'wx-task-txt';
+        outTxt.textContent = shownTask;
+        outBubble.appendChild(outTxt);
+        if (taskLong) {
+          const tb = document.createElement('button');
+          tb.type = 'button';
+          tb.className = 'wx-expand-btn';
+          tb.textContent = tExp ? '收起' : '展开';
+          tb.onclick = () => {
+            if (sideExpandedTasks.has(j.jobId)) sideExpandedTasks.delete(j.jobId);
+            else sideExpandedTasks.add(j.jobId);
+            lastExtSubagentSig = '';
+            renderExtSubagent(latestData);
+          };
+          outBubble.appendChild(tb);
+        }
+        const outAva = document.createElement('div');
+        outAva.className = 'wx-avatar out';
+        outAva.textContent = j.senderKind === 'user' ? 'U' : '✦';
+        outCol.append(outSender, outBubble);
+        outRow.append(outCol, outAva);
+        turn.appendChild(outRow);
+
+        const inRow = document.createElement('div');
+        inRow.className = 'wx-row in';
+        const inAva = document.createElement('div');
+        inAva.className = 'wx-avatar in ' + bkMeta.cls;
+        inAva.textContent = bkMeta.mono;
+        const inCol = document.createElement('div');
+        inCol.className = 'wx-col in';
+        const inSender = document.createElement('div');
+        inSender.className = 'wx-sender in';
+        const nonOkTxt = j.status === 'running' ? ' · 执行中' : j.status === 'aborted' ? ' · 已中止' : j.status !== 'completed' ? ' · 失败' : '';
+        inSender.innerHTML = '<span class="wx-eng ' + bkMeta.cls + '">' + escText(bkMeta.short) + '</span>' +
+          '<span class="wx-sender-name">' + escText(j.model || '') + '</span>' +
+          '<span>· ' + escText(effLbl) + escText(nonOkTxt) + '</span>' +
+          (j.isPing ? '<span>· Ping</span>' : '');
+        inCol.appendChild(inSender);
+
+        const inBubble = document.createElement('div');
+        inBubble.className = 'wx-bubble in' + (!j.finalText && j.error ? ' err' : '');
+
+        const evs = Array.isArray(j.events) ? j.events.slice(-10) : [];
+        if (evs.length > 0) {
+          const detEl = document.createElement('details');
+          detEl.className = 'wx-steps';
+          const wantOpen = sideExpandedSteps.has(j.jobId);
+          detEl.open = wantOpen;
+          let suppressInitToggle = wantOpen;
+          detEl.ontoggle = () => {
+            if (suppressInitToggle) {
+              suppressInitToggle = false;
+              return;
+            }
+            if (detEl.open) sideExpandedSteps.add(j.jobId);
+            else sideExpandedSteps.delete(j.jobId);
+          };
+          const sumEl = document.createElement('summary');
+          const toolN = evs.filter(e => e.kind === 'tool_call').length;
+          sumEl.textContent = j.status === 'running'
+            ? ((j.phase || '执行中') + (evs[evs.length - 1]?.title ? ' · ' + evs[evs.length - 1].title : ''))
+            : ('查看执行过程 · ' + toolN + ' 步工具 / ' + evs.length + ' 条动态');
+          const listBox = document.createElement('div');
+          listBox.className = 'wx-steps-list';
+          for (const ev of evs) {
+            const row = document.createElement('div');
+            row.className = 'wx-step' + (ev.kind === 'error' ? ' dsh-ev-err' : '');
+            const kSpan = document.createElement('span');
+            kSpan.className = 'wx-step-k';
+            kSpan.textContent = fmtSideStepKind(ev.kind);
+            const tSpan = document.createElement('span');
+            tSpan.textContent = (ev.title || '') + (ev.detail ? ' — ' + ev.detail.slice(0, 120) : '');
+            row.append(kSpan, tSpan);
+            listBox.appendChild(row);
+          }
+          detEl.append(sumEl, listBox);
+          inBubble.appendChild(detEl);
+        }
+
+        const bodyWrap = document.createElement('div');
+        bodyWrap.className = 'wx-md-wrap';
+        if (j.status === 'running') {
+          bodyWrap.innerHTML = '<div class="sub-txt">正在思考与执行…</div>' + (j.finalText ? '<div class="wx-md" style="margin-top:4px;">' + renderSideChatMd(j.finalText.slice(-500)) + '</div>' : '');
+        } else if (j.finalText) {
+          const fFull = String(j.finalText);
+          const fLong = fFull.length > 560;
+          const fExp = sideExpandedReplies.has(j.jobId);
+          const shownFin = (fLong && !fExp) ? (fFull.slice(0, 560) + '\\n\\n…') : fFull;
+          const mdDiv = document.createElement('div');
+          mdDiv.className = 'wx-md';
+          mdDiv.innerHTML = renderSideChatMd(shownFin);
+          bodyWrap.appendChild(mdDiv);
+          if (fLong) {
+            const rb = document.createElement('button');
+            rb.type = 'button';
+            rb.className = 'wx-expand-btn';
+            rb.textContent = fExp ? '收起' : '展开全部回复';
+            rb.onclick = () => {
+              if (sideExpandedReplies.has(j.jobId)) sideExpandedReplies.delete(j.jobId);
+              else sideExpandedReplies.add(j.jobId);
+              lastExtSubagentSig = '';
+              renderExtSubagent(latestData);
+            };
+            bodyWrap.appendChild(rb);
+          }
+        } else {
+          bodyWrap.textContent = j.error || '子代理未返回正文内容';
+        }
+        inBubble.appendChild(bodyWrap);
+        inCol.appendChild(inBubble);
+
+        const footRow = document.createElement('div');
+        footRow.className = 'wx-foot-in';
+        const statSpan = document.createElement('span');
+        statSpan.textContent = durSec + ' · ' + fmtTok(u.totalTokens || 0) + (promptTok > 0 ? ' · 缓存 ' + cPct + '%' : '');
+        footRow.appendChild(statSpan);
 
         const actions = document.createElement('div');
-        actions.className = 'row-actions';
-        actions.style.cssText = 'margin-top:5px;flex-wrap:wrap;';
+        actions.className = 'wx-acts';
         if (j.sessionId) {
           const resBtn = document.createElement('button');
           resBtn.type = 'button';
-          resBtn.className = 'btn';
-          resBtn.style.cssText = 'padding:2.5px 7px;font-size:10.5px;';
-          resBtn.textContent = '💬 续接追问';
+          resBtn.className = 'wx-act-link';
+          resBtn.textContent = '追问';
           resBtn.title = '复用此子代理 session (' + j.sessionId + ') 继续追问';
           resBtn.onclick = () => {
             extResumeSessionId = j.sessionId;
@@ -1707,31 +2009,22 @@ function renderExtSubagent(data) {
         if (j.finalText && j.status !== 'running') {
           const cpBtn = document.createElement('button');
           cpBtn.type = 'button';
-          cpBtn.className = 'btn';
-          cpBtn.style.cssText = 'padding:2.5px 7px;font-size:10.5px;';
-          cpBtn.textContent = '📋 复制结论';
+          cpBtn.className = 'wx-act-link';
+          cpBtn.textContent = '复制';
           cpBtn.onclick = async () => {
             try {
               await navigator.clipboard.writeText(j.finalText);
-              cpBtn.textContent = '✓ 已复制';
-              setTimeout(() => { cpBtn.textContent = '📋 复制结论'; }, 1400);
+              cpBtn.textContent = '已复制';
+              setTimeout(() => { cpBtn.textContent = '复制'; }, 1400);
             } catch {}
           };
           actions.appendChild(cpBtn);
         }
-        if (Array.isArray(j.changedFiles) && j.changedFiles.length > 0) {
-          const fchip = document.createElement('span');
-          fchip.className = 'ev-mini';
-          fchip.textContent = '改动 ' + j.changedFiles.length + ' 文件';
-          fchip.title = j.changedFiles.join('\\n');
-          actions.appendChild(fchip);
-        }
         if (j.status === 'running') {
           const stopBtn = document.createElement('button');
           stopBtn.type = 'button';
-          stopBtn.className = 'btn';
-          stopBtn.style.cssText = 'border-color:rgba(248,113,113,0.55);color:var(--agy-err);margin-left:auto;';
-          stopBtn.textContent = '🛑 立即中止';
+          stopBtn.className = 'wx-act-link danger';
+          stopBtn.textContent = '中止';
           stopBtn.onclick = async () => {
             stopBtn.disabled = true;
             await post('/api/ext-subagent/stop', { jobId: j.jobId });
@@ -1740,33 +2033,12 @@ function renderExtSubagent(data) {
           };
           actions.appendChild(stopBtn);
         }
-        if (actions.childElementCount > 0) box.appendChild(actions);
+        if (actions.childElementCount > 0) footRow.appendChild(actions);
+        inCol.appendChild(footRow);
 
-        const evs = Array.isArray(j.events) ? j.events.slice(-8) : [];
-        if (evs.length > 0) {
-          const logBox = document.createElement('div');
-          logBox.className = 'dsh-log-box';
-          for (const ev of evs) {
-            const row = document.createElement('div');
-            row.className = 'dsh-ev' + (ev.kind === 'error' ? ' dsh-ev-err' : '');
-            row.innerHTML = '<span class="dsh-ev-kind">[' + escText(ev.kind) + ']</span>' + escText(ev.title) + (ev.detail ? ' — ' + escText(ev.detail.slice(0, 180)) : '');
-            logBox.appendChild(row);
-          }
-          box.appendChild(logBox);
-        }
-
-        if (j.finalText && j.status !== 'running') {
-          const fin = document.createElement('div');
-          fin.className = 'dsh-final';
-          fin.textContent = j.finalText.slice(0, 900);
-          box.appendChild(fin);
-        } else if (j.error && j.status !== 'running') {
-          const errDiv = document.createElement('div');
-          errDiv.className = 'dsh-final dsh-ev-err';
-          errDiv.textContent = j.error;
-          box.appendChild(errDiv);
-        }
-        listEl.appendChild(box);
+        inRow.append(inAva, inCol);
+        turn.appendChild(inRow);
+        thread.appendChild(turn);
       }
     }
   }
@@ -1779,7 +2051,7 @@ function renderExtSubagent(data) {
     const trgBadge = document.getElementById('dshTriggerBadge');
     if (trgBadge) {
       if (d.triggeredProactively) {
-        trgBadge.textContent = '✅ DSH 主动触发 ' + d.autoTriggeredRuns + ' 次';
+        trgBadge.textContent = '✅ 外部子代理主动触发 ' + d.autoTriggeredRuns + ' 次';
         trgBadge.className = 'badge ok';
       } else if (d.manualRuns > 0) {
         trgBadge.textContent = '🎛️ 仅手动派发 ' + d.manualRuns + ' 次';
@@ -1843,7 +2115,7 @@ function renderExtSubagent(data) {
     if (barD) barD.style.width = offloadPct + '%';
     const splitTxt = document.getElementById('attrSplitTxt');
     if (splitTxt) {
-      splitTxt.textContent = '主模型 ' + mainPct + '% (' + (m.directToolCount || 0) + ' 工具) / DSH 分担 ' + offloadPct + '% (' + (d.runs || 0) + ' 任务 · ' + (d.internalToolCalls || 0) + ' 步内部工具)';
+      splitTxt.textContent = '主模型 ' + mainPct + '% (' + (m.directToolCount || 0) + ' 工具) / 外部子代理分担 ' + offloadPct + '% (' + (d.runs || 0) + ' 任务 · ' + (d.internalToolCalls || 0) + ' 步内部工具)';
     }
 
     const tlEl = document.getElementById('dshAttrTimeline');
@@ -1855,9 +2127,9 @@ function renderExtSubagent(data) {
         tlEl.innerHTML = items.slice(0, 24).map(it => {
           const cls = it.actor === 'main->dsh' ? 'attr-item actor-dsh' : it.actor === 'user->dsh' ? 'attr-item actor-user' : 'attr-item';
           const tag = it.actor === 'main->dsh'
-            ? '<span class="cf-tag ok">🤖 主→DSH</span>'
+            ? '<span class="cf-tag ok">🤖 主→子代理</span>'
             : it.actor === 'user->dsh'
-              ? '<span class="cf-tag warn">🎛️ 手动→DSH</span>'
+              ? '<span class="cf-tag warn">🎛️ 手动→子代理</span>'
               : '<span class="cf-tag muted">🧠 主模型</span>';
           const metaParts = [];
           if (it.model) metaParts.push(it.model + (it.isFreeModel ? ' [0x]' : ''));
@@ -2194,6 +2466,352 @@ for (const b of document.querySelectorAll('#segCapsule button')) {
     await post('/api/settings', { compactCapsule: b.dataset.cap });
     lastWallpaperSig = '';
     await refresh(false);
+  };
+}
+
+// Live Thought Chain Translation Controls
+const THOUGHT_TR_PRESETS = {
+  gemini: { baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-3.5-flash-lite' },
+  deepseek: { baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
+  siliconflow: { baseUrl: 'https://api.siliconflow.cn/v1', model: 'Qwen/Qwen2.5-7B-Instruct' },
+  openai: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
+  openrouter: { baseUrl: 'https://openrouter.ai/api/v1', model: 'google/gemini-2.5-flash' },
+  ollama: { baseUrl: 'http://127.0.0.1:11434/v1', model: 'qwen2.5:7b' },
+};
+const thoughtAiDetailsEl = document.getElementById('thoughtTrAiDetails');
+if (thoughtAiDetailsEl) {
+  thoughtAiDetailsEl.addEventListener('toggle', () => { thoughtAiDetailsEl.dataset.userTouched = '1'; });
+}
+for (const b of document.querySelectorAll('#segThoughtTrScope button')) {
+  b.onclick = async () => {
+    await post('/api/thought-translate/config', { thoughtTranslateScope: b.dataset.trscope });
+    await refresh(false);
+  };
+}
+for (const b of document.querySelectorAll('#segThoughtTrMode button')) {
+  b.onclick = async () => {
+    const mode = b.dataset.trmode;
+    const patch = { thoughtTranslateMode: mode };
+    if (mode !== 'off' && (latestData?.settings?.thoughtTranslateView === 'raw')) {
+      patch.thoughtTranslateView = 'translated';
+    }
+    if (mode === 'ai' && thoughtAiDetailsEl) thoughtAiDetailsEl.open = true;
+    await post('/api/thought-translate/config', patch);
+    await refresh(false);
+  };
+}
+for (const b of document.querySelectorAll('#segThoughtTrView button')) {
+  b.onclick = async () => {
+    await post('/api/thought-translate/config', { thoughtTranslateView: b.dataset.trview });
+    await refresh(false);
+  };
+}
+for (const b of document.querySelectorAll('#segThoughtTrStyle button')) {
+  b.onclick = async () => {
+    await post('/api/thought-translate/config', { thoughtTranslateAiStyle: b.dataset.trstyle });
+    await refresh(false);
+  };
+}
+const selTrLangEl = document.getElementById('selThoughtTrLang');
+if (selTrLangEl) {
+  selTrLangEl.onchange = async () => {
+    await post('/api/thought-translate/config', { thoughtTranslateTargetLang: selTrLangEl.value });
+    await refresh(false);
+  };
+}
+const selTrConnEl = document.getElementById('selThoughtTrConn');
+if (selTrConnEl) {
+  selTrConnEl.onchange = async () => {
+    const connId = selTrConnEl.value;
+    const patch = { thoughtTranslateAiConnId: connId };
+    if (connId) {
+      const conns = latestData?.settings?.extSubagentApiConnections || [];
+      const found = conns.find(c => c.id === connId);
+      if (found) {
+        patch.thoughtTranslateAiBaseUrl = found.baseUrl || '';
+        if (found.models?.[0]?.id) patch.thoughtTranslateAiModel = found.models[0].id;
+      }
+    }
+    await post('/api/thought-translate/config', patch);
+    await refresh(false);
+  };
+}
+const chkTrFbEl = document.getElementById('chkThoughtTrFallback');
+if (chkTrFbEl) {
+  chkTrFbEl.onchange = async () => {
+    await post('/api/thought-translate/config', { thoughtTranslateAiFallback: chkTrFbEl.checked });
+    await refresh(false);
+  };
+}
+const setThoughtTrDirty = dirty => {
+  const card = document.getElementById('cardThoughtTranslate');
+  const hint = document.getElementById('thoughtTrDirtyHint');
+  if (card) card.dataset.dirty = dirty ? '1' : '';
+  if (hint) hint.style.display = dirty ? 'block' : 'none';
+};
+const refreshThoughtTrKeyHintLocal = () => {
+  const u = document.getElementById('inpThoughtTrBaseUrl');
+  const keyHint = document.getElementById('thoughtTrKeyHint');
+  if (!keyHint) return;
+  const trStatus = latestData?.thoughtTranslate || {};
+  const byUrl = trStatus.keyPreviewsByBaseUrl || {};
+  const norm = String(u ? u.value : '').trim().replace(/\\/+$/, '').toLowerCase();
+  const matched = norm && byUrl[norm] ? byUrl[norm] : '';
+  const savedCnt = Number(trStatus.savedKeyCount) || 0;
+  const cntSuffix = savedCnt > 1 ? ('（共已存 ' + savedCnt + ' 个接口密钥）') : '';
+  if (matched) {
+    keyHint.textContent = '🔑 当前接口已存密钥：' + matched + cntSuffix;
+  } else {
+    keyHint.textContent = '🔑 当前接口未保存密钥（本地 Ollama 可免填）' + cntSuffix;
+  }
+};
+for (const b of document.querySelectorAll('#segThoughtTrStreamPolicy button')) {
+  b.onclick = async () => {
+    await post('/api/thought-translate/config', { thoughtTranslateStreamPolicy: b.dataset.trstream });
+    await refresh(false);
+  };
+}
+const chkTrKeepEl = document.getElementById('chkThoughtTrKeepAfterDone');
+if (chkTrKeepEl) {
+  chkTrKeepEl.onchange = async () => {
+    await post('/api/thought-translate/config', { thoughtTranslateKeepAfterDone: chkTrKeepEl.checked });
+    await refresh(false);
+  };
+}
+const chkTrNoThinkEl = document.getElementById('chkThoughtTrDisableThinking');
+if (chkTrNoThinkEl) {
+  chkTrNoThinkEl.onchange = async () => {
+    await post('/api/thought-translate/config', { thoughtTranslateAiDisableThinking: chkTrNoThinkEl.checked });
+    await refresh(false);
+  };
+}
+for (const id of ['inpThoughtTrBaseUrl', 'inpThoughtTrModel', 'inpThoughtTrApiKey']) {
+  const el = document.getElementById(id);
+  if (el) {
+    el.addEventListener('input', () => {
+      setThoughtTrDirty(true);
+      if (id === 'inpThoughtTrBaseUrl') refreshThoughtTrKeyHintLocal();
+    });
+  }
+}
+for (const b of document.querySelectorAll('#thoughtTrPresets button[data-trpreset]')) {
+  b.onclick = () => {
+    const p = THOUGHT_TR_PRESETS[b.dataset.trpreset];
+    if (!p) return;
+    const u = document.getElementById('inpThoughtTrBaseUrl');
+    const m = document.getElementById('inpThoughtTrModel');
+    const sc = document.getElementById('selThoughtTrConn');
+    if (sc) sc.value = '';
+    if (u) u.value = p.baseUrl;
+    if (m) m.value = p.model;
+    setThoughtTrDirty(true);
+    refreshThoughtTrKeyHintLocal();
+  };
+}
+const btnTrSave = document.getElementById('btnThoughtTrSave');
+if (btnTrSave) {
+  btnTrSave.onclick = async () => {
+    const u = document.getElementById('inpThoughtTrBaseUrl');
+    const m = document.getElementById('inpThoughtTrModel');
+    const k = document.getElementById('inpThoughtTrApiKey');
+    const sc = document.getElementById('selThoughtTrConn');
+    const out = document.getElementById('thoughtTrTestOut');
+    btnTrSave.disabled = true;
+    try {
+      await post('/api/thought-translate/config', {
+        thoughtTranslateAiConnId: sc ? sc.value : '',
+        thoughtTranslateAiBaseUrl: u ? u.value.trim() : '',
+        thoughtTranslateAiModel: m ? m.value.trim() : '',
+        ...(k && k.value.trim() ? { apiKey: k.value.trim() } : {}),
+      });
+      if (k) k.value = '';
+      setThoughtTrDirty(false);
+      if (out) {
+        out.style.display = 'block';
+        out.style.color = 'var(--agy-ok)';
+        out.textContent = '✓ 已保存 AI 思考翻译配置';
+      }
+      await refresh(false);
+    } finally {
+      btnTrSave.disabled = false;
+    }
+  };
+}
+const btnTrClearKey = document.getElementById('btnThoughtTrClearKey');
+if (btnTrClearKey) {
+  btnTrClearKey.onclick = async () => {
+    const k = document.getElementById('inpThoughtTrApiKey');
+    const u = document.getElementById('inpThoughtTrBaseUrl');
+    if (k) k.value = '';
+    await post('/api/thought-translate/config', {
+      clearApiKey: true,
+      baseUrl: u ? u.value.trim() : '',
+    });
+    await refresh(false);
+  };
+}
+const btnTrClearCache = document.getElementById('btnThoughtTrClearCache');
+if (btnTrClearCache) {
+  btnTrClearCache.onclick = async () => {
+    await post('/api/thought-translate/clear-cache', {});
+    const out = document.getElementById('thoughtTrTestOut');
+    if (out) {
+      out.style.display = 'block';
+      out.style.color = 'var(--agy-text-sub)';
+      out.textContent = '✓ 已清空服务端翻译缓存与通道冷却状态';
+    }
+    await refresh(false);
+  };
+}
+const btnTrTest = document.getElementById('btnThoughtTrTest');
+const selTrModelList = document.getElementById('selThoughtTrModelList');
+const btnTrFetchModels = document.getElementById('btnThoughtTrFetchModels');
+const populateThoughtTrModelDropdown = (models, currentModelId = '') => {
+  if (!selTrModelList) return;
+  const list = Array.isArray(models) ? models : [];
+  if (!list.length) {
+    selTrModelList.style.display = 'none';
+    return;
+  }
+  const curId = String(currentModelId || '').trim();
+  selTrModelList.innerHTML = '';
+  const headOpt = document.createElement('option');
+  headOpt.value = '';
+  headOpt.textContent = '▾ 从已拉取的 ' + list.length + ' 个可用模型中选择…';
+  selTrModelList.appendChild(headOpt);
+  let matched = false;
+  for (const m of list) {
+    const id = typeof m === 'string' ? m : String(m?.id || '').trim();
+    if (!id) continue;
+    const name = typeof m === 'object' && m?.name && m.name !== id ? (id + ' (' + m.name + ')') : id;
+    const opt = document.createElement('option');
+    opt.value = id;
+    opt.textContent = name;
+    if (curId && id === curId) matched = true;
+    selTrModelList.appendChild(opt);
+  }
+  if (curId && !matched) {
+    const curOpt = document.createElement('option');
+    curOpt.value = curId;
+    curOpt.textContent = curId + ' (当前已填)';
+    selTrModelList.insertBefore(curOpt, selTrModelList.children[1] || null);
+  }
+  selTrModelList.value = curId || '';
+  selTrModelList.style.display = 'block';
+};
+if (selTrModelList) {
+  selTrModelList.onchange = async () => {
+    const picked = selTrModelList.value.trim();
+    if (!picked) return;
+    const mInp = document.getElementById('inpThoughtTrModel');
+    if (mInp) mInp.value = picked;
+    const u = document.getElementById('inpThoughtTrBaseUrl');
+    const sc = document.getElementById('selThoughtTrConn');
+    await post('/api/thought-translate/config', {
+      thoughtTranslateAiConnId: sc ? sc.value : '',
+      thoughtTranslateAiBaseUrl: u ? u.value.trim() : '',
+      thoughtTranslateAiModel: picked,
+    });
+    setThoughtTrDirty(false);
+    const out = document.getElementById('thoughtTrTestOut');
+    if (out) {
+      out.style.display = 'block';
+      out.style.color = 'var(--agy-ok)';
+      out.textContent = '✓ 已切换思考翻译模型：' + picked;
+    }
+    await refresh(false);
+  };
+}
+if (btnTrFetchModels) {
+  btnTrFetchModels.onclick = async () => {
+    const u = document.getElementById('inpThoughtTrBaseUrl');
+    const m = document.getElementById('inpThoughtTrModel');
+    const k = document.getElementById('inpThoughtTrApiKey');
+    const sc = document.getElementById('selThoughtTrConn');
+    const out = document.getElementById('thoughtTrTestOut');
+    const prevTxt = btnTrFetchModels.textContent;
+    btnTrFetchModels.disabled = true;
+    btnTrFetchModels.textContent = '拉取中…';
+    try {
+      const res = await post('/api/thought-translate/models', {
+        thoughtTranslateAiConnId: sc ? sc.value : '',
+        thoughtTranslateAiBaseUrl: u ? u.value.trim() : '',
+        ...(k && k.value.trim() ? { apiKey: k.value.trim() } : {}),
+      });
+      if (res?.ok && Array.isArray(res.models) && res.models.length > 0) {
+        const curModel = m ? m.value.trim() : '';
+        populateThoughtTrModelDropdown(res.models, curModel);
+        if (!curModel && m) {
+          m.value = res.models[0].id;
+          if (selTrModelList) selTrModelList.value = res.models[0].id;
+        }
+        if (out) {
+          out.style.display = 'block';
+          out.style.color = 'var(--agy-ok)';
+          out.textContent = '✓ 已拉取 ' + res.models.length + ' 个对话/翻译可用模型（共 ' + (res.totalRaw || res.models.length) + ' 个），请在下方下拉框直接点选';
+        }
+      } else {
+        if (out) {
+          out.style.display = 'block';
+          out.style.color = 'var(--agy-err)';
+          out.textContent = '✗ ' + (res?.error || '未获取到可用模型列表');
+        }
+      }
+    } catch (err) {
+      if (out) {
+        out.style.display = 'block';
+        out.style.color = 'var(--agy-err)';
+        out.textContent = '✗ 拉取异常：' + (err?.message || err);
+      }
+    } finally {
+      btnTrFetchModels.disabled = false;
+      btnTrFetchModels.textContent = prevTxt;
+    }
+  };
+}
+if (btnTrTest) {
+  btnTrTest.onclick = async () => {
+    const out = document.getElementById('thoughtTrTestOut');
+    const u = document.getElementById('inpThoughtTrBaseUrl');
+    const m = document.getElementById('inpThoughtTrModel');
+    const k = document.getElementById('inpThoughtTrApiKey');
+    const sc = document.getElementById('selThoughtTrConn');
+    btnTrTest.disabled = true;
+    if (out) {
+      out.style.display = 'block';
+      out.style.color = 'var(--agy-text-muted)';
+      out.textContent = '正在测试实时思维链翻译引擎…';
+    }
+    try {
+      const res = await post('/api/thought-translate/test', {
+        thoughtTranslateAiConnId: sc ? sc.value : undefined,
+        thoughtTranslateAiBaseUrl: u ? u.value.trim() : undefined,
+        thoughtTranslateAiModel: m ? m.value.trim() : undefined,
+        ...(k && k.value.trim() ? { apiKey: k.value.trim() } : {}),
+      });
+      if (k && k.value.trim()) k.value = '';
+      if (out) {
+        if (res?.ok) {
+          const engTxt = res.engine === 'ai' ? ('AI (' + (res.route || 'model') + ')') : ('机翻 (' + (res.route || 'gtx') + ')');
+          out.style.color = res.fallback ? 'var(--agy-warn)' : 'var(--agy-ok)';
+          out.textContent =
+            (res.fallback ? '⚠ AI 未就绪已降级：' + (res.fallbackReason || '') + '\\n' : '✓ 测试成功 · ') +
+            engTxt + ' · ' + (res.latencyMs || 0) + 'ms\\n' +
+            '译文示例：' + (res.translated || '');
+        } else {
+          out.style.color = 'var(--agy-err)';
+          out.textContent = '✗ 测试失败：' + (res?.error || '未知错误');
+        }
+      }
+      await refresh(false);
+    } catch (err) {
+      if (out) {
+        out.style.color = 'var(--agy-err)';
+        out.textContent = '✗ 请求异常：' + (err?.message || err);
+      }
+    } finally {
+      btnTrTest.disabled = false;
+    }
   };
 }
 for (const b of document.querySelectorAll('#segUiLang button')) {
@@ -2937,6 +3555,13 @@ document.getElementById('selExtDefaultModel')?.addEventListener('change', async 
   const mk = ev.target.value || '';
   if (!mk) return;
   await post('/api/ext-subagent/config', { modelKey: mk, conversationId: getExtConvId() });
+  lastExtSubagentSig = '';
+  await refresh(false);
+});
+
+document.getElementById('selExtReasoningEffort')?.addEventListener('change', async ev => {
+  const eff = ev.target.value || '';
+  await post('/api/ext-subagent/config', { extSubagentReasoningEffort: eff, conversationId: getExtConvId() });
   lastExtSubagentSig = '';
   await refresh(false);
 });

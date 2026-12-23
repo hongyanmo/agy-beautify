@@ -8,7 +8,7 @@
   </p>
   <p>
     <img src="https://img.shields.io/badge/Antigravity-2.0%2B-6366f1?style=flat-square" alt="Antigravity 2.0+" />
-    <img src="https://img.shields.io/badge/Version-2.3.3-10b981?style=flat-square" alt="Version 2.3.3" />
+    <img src="https://img.shields.io/badge/Version-2.3.4-10b981?style=flat-square" alt="Version 2.3.4" />
     <img src="https://img.shields.io/badge/Platform-Win%20%7C%20macOS%20%7C%20Linux-0ea5e9?style=flat-square" alt="Windows | macOS | Linux" />
     <img src="https://img.shields.io/badge/Dependencies-Zero-38bdf8?style=flat-square" alt="Zero Dependencies" />
     <img src="https://img.shields.io/badge/License-MIT-f59e0b?style=flat-square" alt="MIT License" />
@@ -17,7 +17,27 @@
 
 ---
 
-**AGY Beautify v2.3.3** is a zero-dependency, non-invasive, fully modular native plugin for **Google Antigravity 2.0** across **Windows, macOS, and Linux**. It never patches `app.asar` or client binaries, carries zero account-ban risk, and lets you enable or disable every single one of its **14 modules** with zero CSS/event residue.
+**AGY Beautify v2.3.4** is a zero-dependency, non-invasive, fully modular native plugin for **Google Antigravity 2.0** across **Windows, macOS, and Linux**. It never patches `app.asar` or client binaries, carries zero account-ban risk, and lets you enable or disable every single one of its **14 modules** with zero CSS/event residue.
+
+## What's New in v2.3.4 (Conversational Subagent Sidebar, CoT Translator #26, Weekly Quota Ledger #27, Pricing/Fork Dedup #30, New-Chat Reset #29 & Account Baseline #28)
+
+- **💬 Conversational External Subagent Sidebar & Smart Matrix v2 (PR #25)**:
+  - Upgrades the subagent view into a unified chat-style sidebar displaying backend (Codex CLI / DeepSeek Harness / OpenAI API), model, reasoning effort, and collapsible execution trace bubbles;
+  - Integrates `smart-matrix` per-turn routing (`ext_subagent_router.mjs`) while preserving local reasoning effort and unified naming.
+- **🌐 Dual-Mode Thought-Chain Translator (PR #26)**:
+  - Adds `thought_translator.mjs` supporting both the Live Thought Chain card and native collapsible thinking blocks (machine / AI modes, translated / bilingual / raw view, streaming policy & multi-language targets).
+- **📊 Per-Conversation & Daily Weekly Quota Ledger (PR #27)**:
+  - Persists weekly pool snapshots (`quota-ledger.json` with Windows atomic-write fallback), attributing measured drops and residual estimates by `costUsd` weight to days and conversations across Quick Studio, 14-day chart, heatmap, and All Sessions sorting.
+- **💰 Gemini Helium/4 Pricing Fix & Fork Session Deduplication (Fixes #30)**:
+  - Fixes `mini` accidentally matching `gemini` in `getModelPricingUsdPerM()`, adds `helium` recognition and updated Gemini 4 rates (Carbon `$4/$0.2/$20`, Neon `$3/$0.15/$15`, Helium/Hydrogen `$1.5/$0.075/$7.5`), and uses word-boundary regexes for `flash|lite|mini` and `o[34]`;
+  - Scans `.db` files in creation order with cross-conversation request signature deduplication in both `getUsageDashboard()` and `collectPoolRequestsSince()`.
+- **🧹 Fixed Stale Metrics on New Conversation (Fixes #29)**:
+  - Empty `conversationId` no longer falls back to the latest old DB in `getConversationMetrics()` or `getConversationAttribution()`; `server.mjs` passes `allowLatest: false` to `buildConvMonitor()`.
+- **🔄 Account-Switch Quota Force-Refresh & Stats Baseline (Fixes #28)**:
+  - Manual `↻ Refresh` now forces `fetchQuota(true)` bypassing the 30s cache, surfaces stale-cache warnings on errors, and clears stale cache on 401/403;
+  - Adds **⏱ Set Baseline** (`monitorSinceMs`) in the Monitor topbar to track incremental usage after switching accounts and reset the weekly quota ledger, with one-click restore to full history.
+- **🍎 Cross-Platform Reliability & Visual Polish (#22 / #23 / #20 / #16)**:
+  - Fixes macOS restart env leakage & BSD `pgrep/pkill` ancestor exclusion (#22); integrates Linux launcher/desktop override fixes (#23), unpacked `resources/app` DSH detection (#20), and liquid glass reading card polish (#16).
 
 ## What's New in v2.3.3 (Electron ASAR Lock Fix #19, Official English UI #18, Layered UI & Narrow-Pane Popovers #15, No-TUN Fallback & Codex 6.3)
 

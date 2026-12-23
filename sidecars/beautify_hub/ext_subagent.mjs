@@ -134,6 +134,7 @@ export const DEFAULT_EXT_SUBAGENT_STATE = {
   dshAuthMode: 'desktop-models',
   dshProvider: '',
   dshModel: '',
+  reasoningEffort: '',
   modelRoutingPolicy: 'orchestrator-free',
   orchestrationMode: 'balanced',
   autoSessionReuse: true,
@@ -201,6 +202,55 @@ export function splitModelKey(key) {
     provider: sanitizeDshProvider(raw.slice(0, idx), ''),
     model: sanitizeDshIdentifier(raw.slice(idx + 2), ''),
   };
+}
+
+export function sanitizeApiReasoningEffort(raw, fallback = '') {
+  const s = String(raw || '').trim().toLowerCase();
+  if (['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(s)) return s;
+  return fallback;
+}
+
+export function sanitizeReasoningEffort(raw, fallback = '') {
+  const s = String(raw || '').trim().toLowerCase();
+  if (['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'deep', 'standard', 'default', 'ultra', 'persistent'].includes(s)) return s;
+  return fallback;
+}
+
+const PLACEHOLDER_MODEL_RE = /^(?:no\s+model(?:\s+selected)?|select(?:\s+a)?\s+model|choose\s+model|loading\.{0,3}|未选择?模型|选择模型|未知模型)$/i;
+
+export function parseMainModelLabel(raw) {
+  const text = String(raw || '').replace(/\s+/g, ' ').trim();
+  if (!text || PLACEHOLDER_MODEL_RE.test(text)) return { displayName: '', effort: '', raw: '' };
+  const m = /^(.*?)\s*\(([^()]{1,32})\)\s*$/.exec(text);
+  if (m && m[1].trim()) {
+    const tag = m[2].trim();
+    const effort = /^(?:none|minimal|low|medium|high|xhigh|max|ultra|thinking|fast|flash|reasoning)$/i.test(tag) ? tag : '';
+    return {
+      displayName: m[1].trim(),
+      effort,
+      raw: text,
+    };
+  }
+  return { displayName: text, effort: '', raw: text };
+}
+
+export function formatReasoningEffortLabel(effort, backend = '') {
+  const s = String(effort || '').trim().toLowerCase();
+  if (!s || s === 'default') return backend === 'deepseek-harness' ? '标准' : '默认';
+  const map = {
+    none: '无',
+    minimal: '极简',
+    low: 'Low',
+    medium: 'Medium',
+    high: 'High',
+    xhigh: 'XHigh',
+    max: 'Max',
+    ultra: 'Ultra',
+    persistent: 'Persistent',
+    deep: '深度思考',
+    standard: '标准',
+  };
+  return map[s] || effort;
 }
 
 export function sanitizePermissionMode(raw, fallback = 'read-only') {
@@ -488,6 +538,7 @@ export function sanitizeExtSubagentState(raw) {
     dshAuthMode: sanitizeAuthMode(obj.dshAuthMode, 'desktop-models'),
     dshProvider: sanitizeDshProvider(obj.dshProvider, '') === 'chatgpt-siwc' ? '' : sanitizeDshProvider(obj.dshProvider, ''),
     dshModel: sanitizeDshProvider(obj.dshProvider, '') === 'chatgpt-siwc' ? '' : sanitizeDshIdentifier(obj.dshModel, ''),
+    reasoningEffort: sanitizeReasoningEffort(obj.reasoningEffort, ''),
     modelRoutingPolicy: sanitizeRoutingPolicy(obj.modelRoutingPolicy, 'orchestrator-free'),
     orchestrationMode: sanitizeOrchestrationMode(obj.orchestrationMode, 'balanced'),
     autoSessionReuse: obj.autoSessionReuse !== false,
@@ -1091,6 +1142,8 @@ export function buildUnifiedModelCatalog(dshCatalog, state = {}, { codexDetected
         source: 'codex-cli',
         backend: 'codex-cli',
         isPaidOfficial: false,
+        ...(cm.defaultReasoningLevel ? { defaultReasoningLevel: cm.defaultReasoningLevel } : {}),
+        ...(Array.isArray(cm.supportedReasoningLevels) && cm.supportedReasoningLevels.length ? { supportedReasoningLevels: cm.supportedReasoningLevels } : {}),
       });
     }
   }
@@ -1772,6 +1825,7 @@ export function createExtSubagentManager({
   configDir = getExtSubagentDir(),
   getSettings = null,
   getProxyUrl = null,
+  getMainAgentInfo = null,
   onChanged = null,
   httpRequestImpl = null,
   requestJsonImpl = null,
@@ -1810,11 +1864,21 @@ export function createExtSubagentManager({
   try {
     if (existsSync(historyPath)) {
       const saved = JSON.parse(readFileSync(historyPath, 'utf8'));
+      const secretsAtLoad = allSecretsToRedact();
       if (Array.isArray(saved)) {
         for (const item of saved.slice(0, 24)) {
           if (item && item.jobId) {
+            const redactedTaskFull = typeof item.taskFull === 'string'
+              ? redactSecrets(item.taskFull, secretsAtLoad).slice(0, 6000)
+              : undefined;
+            const rawPreview = typeof item.taskPreview === 'string' ? item.taskPreview : '';
+            const redactedPreview = redactSecrets(rawPreview, secretsAtLoad).replace(/\s+/g, ' ').slice(0, 140);
             jobs.set(item.jobId, {
               ...item,
+              ...(redactedTaskFull !== undefined ? { taskFull: redactedTaskFull } : {}),
+              taskPreview: redactedPreview,
+              finalText: typeof item.finalText === 'string' ? redactSecrets(item.finalText, secretsAtLoad) : item.finalText,
+              error: typeof item.error === 'string' ? redactSecrets(item.error, secretsAtLoad) : item.error,
               status: item.status === 'running' ? 'interrupted' : item.status,
               pid: 0,
             });
@@ -1829,7 +1893,11 @@ export function createExtSubagentManager({
       const list = [...jobs.values()]
         .sort((a, b) => (b.startedAt || 0) - (a.startedAt || 0))
         .slice(0, 24)
-        .map(j => ({ ...j, events: (j.events || []).slice(-40) }));
+        .map(j => ({
+          ...j,
+          taskFull: typeof j.taskFull === 'string' ? j.taskFull.slice(0, 6000) : undefined,
+          events: (j.events || []).slice(-40),
+        }));
       writeJsonAtomic(historyPath, list);
     } catch {}
   };
@@ -1902,6 +1970,10 @@ export function createExtSubagentManager({
       if (typeof s.extSubagentAuthMode === 'string' && cur.dshAuthMode !== s.extSubagentAuthMode) patch.dshAuthMode = s.extSubagentAuthMode;
       if (typeof s.extSubagentProvider === 'string' && cur.dshProvider !== s.extSubagentProvider) { patch.dshProvider = s.extSubagentProvider; catalogDirty = true; }
       if (typeof s.extSubagentModel === 'string' && cur.dshModel !== s.extSubagentModel) patch.dshModel = s.extSubagentModel;
+      if (typeof s.extSubagentReasoningEffort === 'string') {
+        const nextEffort = sanitizeReasoningEffort(s.extSubagentReasoningEffort, '');
+        if ((cur.reasoningEffort || '') !== nextEffort) patch.reasoningEffort = nextEffort;
+      }
       if (typeof s.extSubagentRoutingPolicy === 'string' && cur.modelRoutingPolicy !== s.extSubagentRoutingPolicy) patch.modelRoutingPolicy = s.extSubagentRoutingPolicy;
       if (Array.isArray(s.extSubagentAllowedModels)) {
         const curStr = JSON.stringify(cur.allowedModels || []);
@@ -1983,6 +2055,11 @@ export function createExtSubagentManager({
     provider: job.provider || '',
     model: job.model,
     modelName: job.modelName || job.model,
+    reasoningEffort: job.reasoningEffort || '',
+    senderKind: job.senderKind || (job.fromPanel ? 'user' : 'main-agent'),
+    senderName: job.senderName || (job.fromPanel ? '你' : '主代理'),
+    senderModel: job.senderModel || '',
+    senderEffort: job.senderEffort || '',
     isFreeModel: Boolean(job.isFreeModel),
     isPing: Boolean(job.isPing || job.role === '连通性测试'),
     permissionMode: job.permissionMode,
@@ -1994,6 +2071,8 @@ export function createExtSubagentManager({
     sessionReuseMode: job.sessionReuseMode || 'fresh',
     autoFinalized: Boolean(job.autoFinalized),
     taskPreview: job.taskPreview,
+    taskFull: job.taskFull || job.taskPreview || '',
+    contextFiles: Array.isArray(job.contextFiles) ? job.contextFiles : [],
     startedAt: job.startedAt,
     endedAt: job.endedAt,
     durationMs: (job.endedAt || Date.now()) - job.startedAt,
@@ -2063,6 +2142,9 @@ export function createExtSubagentManager({
     provider = '',
     model = '',
     modelKey = '',
+    reasoningEffort = '',
+    senderModel = '',
+    senderEffort = '',
     authMode = '',
     role = '',
     roleId = '',
@@ -2086,7 +2168,7 @@ export function createExtSubagentManager({
       return {
         ok: false,
         disabled: true,
-        error: '外部 Subagent (DeepSeek Harness CLI) 当前未开启，请仅使用 Antigravity 内置子代理 (invoke_subagent) 或原生工具。',
+        error: '外部子代理开关当前已关闭，请仅使用 Antigravity 内置子代理 (invoke_subagent) 或原生工具。',
       };
     }
 
@@ -2247,6 +2329,42 @@ export function createExtSubagentManager({
         permissionMode: effPerm,
       });
 
+    const explicitEffort = sanitizeReasoningEffort(reasoningEffort, '');
+    const stateEffort = sanitizeReasoningEffort(state.reasoningEffort, '');
+    const rawOverrideEffort = explicitEffort || stateEffort;
+    const wireOverrideEffort = sanitizeApiReasoningEffort(rawOverrideEffort, '');
+    let effReasoningEffort = '';
+    if (effBackend === 'codex-cli') {
+      effReasoningEffort = rawOverrideEffort === 'default'
+        ? (sanitizeReasoningEffort(codexDetected?.configuredReasoningEffort, '') || sanitizeReasoningEffort(target.meta?.defaultReasoningLevel, '') || 'default')
+        : (rawOverrideEffort
+          || sanitizeReasoningEffort(codexDetected?.configuredReasoningEffort, '')
+          || sanitizeReasoningEffort(target.meta?.defaultReasoningLevel, '')
+          || 'default');
+    } else if (effBackend === 'openai-api') {
+      effReasoningEffort = wireOverrideEffort
+        || sanitizeApiReasoningEffort(matchedApiConn?.reasoningEffort, '')
+        || 'default';
+    } else {
+      // DeepSeek Harness CLI selects reasoning mode natively per model (`standard` vs `deep`)
+      effReasoningEffort = /reasoner|r1|thinking|v4-pro/i.test(effModel) ? 'deep' : 'standard';
+    }
+
+    let rawMainInfo = null;
+    try {
+      rawMainInfo = typeof getMainAgentInfo === 'function' ? getMainAgentInfo(targetConvId) : null;
+    } catch {}
+    const parsedMain = parseMainModelLabel(
+      typeof rawMainInfo === 'string'
+        ? rawMainInfo
+        : (rawMainInfo?.modelName || rawMainInfo?.activeModel || ''),
+    );
+    const parsedSender = parseMainModelLabel(senderModel || '');
+    const effSenderModel = parsedSender.displayName || parsedMain.displayName || '';
+    const effSenderEffort = String(senderEffort || parsedSender.effort || (typeof rawMainInfo === 'object' ? rawMainInfo?.effort : '') || parsedMain.effort || '').trim();
+    const effSenderKind = fromPanel ? 'user' : 'main-agent';
+    const effSenderName = fromPanel ? '你' : (effSenderModel || '主代理');
+
     const savedKey = readSavedDshApiKey(configDir);
     let overlayPath = '';
     let envOverrides = {};
@@ -2278,6 +2396,7 @@ export function createExtSubagentManager({
           detected: codexDetected,
           permissionMode: effPerm,
           model: effModel,
+          reasoningEffort: wireOverrideEffort,
           sessionId: effectiveSessionId,
           extraDirs,
           env: buildProviderProxyEnv('codex-cli', process.env, getProxyUrlSafe()),
@@ -2289,6 +2408,12 @@ export function createExtSubagentManager({
       return { ok: false, error: err?.message || String(err) };
     }
 
+    const secretsNow = allSecretsToRedact();
+    const safeTaskFull = redactSecrets(cleanTask, secretsNow).slice(0, 6000);
+    const safeCtxFiles = Array.isArray(contextFiles)
+      ? contextFiles.map(f => String(f || '').trim()).filter(Boolean).slice(0, 12)
+      : [];
+
     const dirtyBefore = effPerm !== 'read-only' ? captureGitDirtyFiles(resolvedCwd) : null;
     const job = {
       jobId,
@@ -2299,6 +2424,11 @@ export function createExtSubagentManager({
       provider: effProvider,
       model: effModel,
       modelName: target.meta?.name || effModel,
+      reasoningEffort: effReasoningEffort,
+      senderKind: effSenderKind,
+      senderName: effSenderName,
+      senderModel: effSenderModel,
+      senderEffort: effSenderEffort,
       isFreeModel: Boolean(target.meta?.free && !target.meta?.isPaidOfficial),
       isPing: effIsPing,
       permissionMode: effPerm,
@@ -2309,7 +2439,9 @@ export function createExtSubagentManager({
       sessionId: effectiveSessionId,
       sessionReuseMode,
       autoFinalized: false,
-      taskPreview: cleanTask.replace(/\s+/g, ' ').slice(0, 140),
+      taskPreview: safeTaskFull.replace(/\s+/g, ' ').slice(0, 140),
+      taskFull: safeTaskFull,
+      contextFiles: safeCtxFiles,
       startedAt: Date.now(),
       endedAt: 0,
       pid: 0,
@@ -2326,7 +2458,7 @@ export function createExtSubagentManager({
       : sessionReuseMode === 'explicit'
         ? ' · 💬 续接会话'
         : '';
-    pushJobEvent(job, 'status', `已启动 ${effProvider}::${effModel} (${effPerm})${reuseTag}`, target.note || resolvedCwd);
+    pushJobEvent(job, 'status', `已启动 ${effProvider}::${effModel} (${effPerm}${effReasoningEffort ? ` · ${formatReasoningEffortLabel(effReasoningEffort, effBackend)}` : ''})${reuseTag}`, target.note || resolvedCwd);
     jobs.set(jobId, job);
     trimJobs();
 
@@ -2598,7 +2730,7 @@ export function createExtSubagentManager({
           const wireApi = matchedApiConn.wireApi === 'auto'
             ? (isOfficialOpenAi ? 'responses' : 'chat')
             : matchedApiConn.wireApi;
-          const reasoningEffort = matchedApiConn.reasoningEffort || '';
+          const reasoningEffort = wireOverrideEffort || sanitizeApiReasoningEffort(matchedApiConn.reasoningEffort, '');
           const result = await runOpenAiAgentLoop({
             wireApi,
             baseUrl,
@@ -2876,6 +3008,7 @@ export function createExtSubagentManager({
           }
         } else if (ev.type === 'thinking' && ev.text) {
           job.phase = 'thinking';
+          if (job.reasoningEffort === 'standard') job.reasoningEffort = 'deep';
           pushJobEvent(job, 'thinking', `思考中 (Step ${job.step || 1})`, ev.text);
         } else if (ev.type === 'tool_call') {
           toolCallCount += 1;
@@ -3351,6 +3484,15 @@ export function createExtSubagentManager({
       dshModel: effTarget.model,
       dshModelKey: makeModelKey(effTarget.provider, effTarget.model),
       dshModelMeta: effTarget.meta,
+      reasoningEffort: state.reasoningEffort || '',
+      activeMainAgent: (() => {
+        try {
+          const raw = typeof getMainAgentInfo === 'function' ? getMainAgentInfo(cid) : null;
+          return parseMainModelLabel(typeof raw === 'string' ? raw : (raw?.modelName || raw?.activeModel || ''));
+        } catch {
+          return { displayName: '', effort: '', raw: '' };
+        }
+      })(),
       permissionMode: state.permissionMode,
       timeoutSec: state.timeoutSec,
       maxConcurrent: state.maxConcurrent,
@@ -3704,7 +3846,7 @@ export function buildTaskMonitorSnapshot({ mainAttr = null, dshSnapshot = null }
       actor: j.fromPanel ? 'user->dsh' : 'main->dsh',
       category: 'dshSubagent',
       icon: j.fromPanel ? '🎛️' : '🤖',
-      title: `${j.fromPanel ? '用户派发' : '主模型主动派发'} DSH · ${j.role || '子代理'}`,
+      title: `${j.fromPanel ? '用户派发' : '主模型主动派发'} · ${j.role || '外部子代理'}`,
       detail: j.taskPreview || '',
       model: modelTag,
       isFreeModel: Boolean(j.isFreeModel),
@@ -3727,10 +3869,10 @@ export function buildTaskMonitorSnapshot({ mainAttr = null, dshSnapshot = null }
   // Compact Markdown bill for easy pasting into experiment logs
   const mdLines = [
     `### 🧭 会话任务分工监控账单（\`${cid ? cid.slice(0, 8) : 'N/A'}\`）`,
-    `- **模式**：${dsh.enabled ? '外部子代理开启 (DSH ON)' : '纯主模型 (DSH OFF)'} ｜ **主模型**：${main.modelName || '未知'} ｜ **DSH 主动触发**：${dsh.triggeredProactively ? `✅ 是（${dsh.autoTriggeredRuns} 次）` : '⏸ 否（0 次）'}`,
+    `- **模式**：${dsh.enabled ? '外部子代理开启 (ON)' : '纯主模型 (OFF)'} ｜ **主模型**：${main.modelName || '未知'} ｜ **外部子代理主动触发**：${dsh.triggeredProactively ? `✅ 是（${dsh.autoTriggeredRuns} 次）` : '⏸ 否（0 次）'}`,
     `- **🧠 主模型消耗**：总计 \`${fmtCompactTok(main.totalTokens)}\` tok（新输入 \`${fmtCompactTok(main.uncachedIn)}\` / 缓存 \`${fmtCompactTok(main.cachedIn)}\` [${main.cacheHitPct}%] / 输出 \`${fmtCompactTok(main.totalOut)}\`），请求 \`${main.requests}\` 次，预估费用 \`$${main.costUsd.toFixed(4)}\``,
     `- **🧠 主模型直做工具**：共 \`${main.directToolCount}\` 次（📖读 ${main.categoryCounts.read} · ✎改 ${main.categoryCounts.edit} · ⚡命令 ${main.categoryCounts.command} · 🔍搜 ${main.categoryCounts.search} · 🧩内置子代理 ${main.categoryCounts.builtinSubagent}）`,
-    `- **🤖 DSH 外部子代理**：共 \`${dsh.runs}\` 次（主动 ${dsh.autoTriggeredRuns} / 手动 ${dsh.manualRuns}），承接 \`${fmtCompactTok(dsh.totalTokens)}\` tok（输入缓存 \`${dsh.cacheHitPct}%\` · 内部工具 \`${dsh.internalToolCalls}\` 次 · 耗时 \`${dsh.totalDurationSec}s\`）`,
+    `- **🤖 外部子代理分担**：共 \`${dsh.runs}\` 次（主动 ${dsh.autoTriggeredRuns} / 手动 ${dsh.manualRuns}），承接 \`${fmtCompactTok(dsh.totalTokens)}\` tok（输入缓存 \`${dsh.cacheHitPct}%\` · 内部工具 \`${dsh.internalToolCalls}\` 次 · 耗时 \`${dsh.totalDurationSec}s\`）`,
   ];
 
   return {
@@ -3775,12 +3917,12 @@ export function compareConversationBenchmarks({ convA, convB } = {}) {
   const durDeltaFmt = `${activeSecSaved >= 0 ? '快 ' : '慢 '}${Math.abs(activeSecSaved).toFixed(1)}s (${pctFmt(activeSecSavedPct)})`;
 
   const markdown = [
-    '### ⚖️ A/B 对比报告：纯主模型 (A) vs 主模型 + DSH 子代理 (B)',
+    '### ⚖️ A/B 对比报告：纯主模型 (A) vs 主模型 + 外部子代理 (B)',
     '',
     `- **对照组 A（纯主模型）**：\`${a.main.conversationId.slice(0, 8)}\` · ${a.main.title} (${a.main.modelName || '-'})`,
-    `- **实验组 B（主+DSH）**：\`${b.main.conversationId.slice(0, 8)}\` · ${b.main.title} (${b.main.modelName || '-'}) · DSH 主动触发：${b.dsh.triggeredProactively ? `✅ ${b.dsh.autoTriggeredRuns} 次` : '⏸ 0 次'}`,
+    `- **实验组 B（主+外部子代理）**：\`${b.main.conversationId.slice(0, 8)}\` · ${b.main.title} (${b.main.modelName || '-'}) · 主动触发：${b.dsh.triggeredProactively ? `✅ ${b.dsh.autoTriggeredRuns} 次` : '⏸ 0 次'}`,
     '',
-    '| 指标 | 对照组 A（纯主模型） | 实验组 B（开 DSH） | 变化 / 节省 |',
+    '| 指标 | 对照组 A（纯主模型） | 实验组 B（开外部子代理） | 变化 / 节省 |',
     '|---|---:|---:|---:|',
     `| 🧠 主模型总 Token | ${fmtCompactTok(a.main.totalTokens)} | ${fmtCompactTok(b.main.totalTokens)} | **${signFmt(mainTokSaved)} (${pctFmt(mainTokSavedPct)})** |`,
     `| 🧠 主模型新输入（非缓存） | ${fmtCompactTok(a.main.uncachedIn)} | ${fmtCompactTok(b.main.uncachedIn)} | ${signFmt(mainUncachedSaved)} (${pctFmt(mainUncachedSavedPct)}) |`,
@@ -3788,7 +3930,7 @@ export function compareConversationBenchmarks({ convA, convB } = {}) {
     `| 💵 主模型预估费用 | $${a.main.costUsd.toFixed(4)} | $${b.main.costUsd.toFixed(4)} | **${mainCostSaved >= 0 ? '省' : '增'} $${Math.abs(mainCostSaved).toFixed(4)} (${pctFmt(mainCostSavedPct)})** |`,
     `| ⏱ 端到端活跃用时 | ${(Number(a.main.activeSec) || 0).toFixed(1)}s | ${(Number(b.main.activeSec) || 0).toFixed(1)}s | **${durDeltaFmt}** |`,
     `| 🔁 主模型请求 / 直调工具 | ${a.main.requests} 次 / ${a.main.directToolCount} 工具 | ${b.main.requests} 次 / ${b.main.directToolCount} 工具 | ${reqSaved >= 0 ? '-' : '+'}${Math.abs(reqSaved)} 请求 / ${directToolSaved >= 0 ? '-' : '+'}${Math.abs(directToolSaved)} 工具 |`,
-    `| 🤖 DSH 子代理分担 | 0 次 / 0 tok | ${b.dsh.runs} 次（主动 ${b.dsh.autoTriggeredRuns}）/ ${fmtCompactTok(b.dsh.totalTokens)} tok | 输入缓存命中 ${b.dsh.cacheHitPct}% · 内部工具 ${b.dsh.internalToolCalls} 次 |`,
+    `| 🤖 外部子代理分担 | 0 次 / 0 tok | ${b.dsh.runs} 次（主动 ${b.dsh.autoTriggeredRuns}）/ ${fmtCompactTok(b.dsh.totalTokens)} tok | 输入缓存命中 ${b.dsh.cacheHitPct}% · 内部工具 ${b.dsh.internalToolCalls} 次 |`,
   ].join('\n');
 
   return {

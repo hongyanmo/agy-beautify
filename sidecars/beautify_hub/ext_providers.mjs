@@ -655,7 +655,22 @@ function readCodexCachedModels(modelsCacheFile) {
         : (typeof item?.name === 'string' && item.name.trim())
           ? item.name.trim().slice(0, 96)
           : id;
-      out.push({ id, name });
+      const defaultReasoningLevel = typeof item?.default_reasoning_level === 'string'
+        ? item.default_reasoning_level.trim().toLowerCase()
+        : '';
+      const supportedReasoningLevels = Array.isArray(item?.supported_reasoning_levels)
+        ? item.supported_reasoning_levels
+          .map(r => (typeof r === 'string' ? r : r?.effort))
+          .filter(r => typeof r === 'string' && /^[a-z0-9_-]{1,24}$/i.test(r.trim()))
+          .map(r => r.trim().toLowerCase())
+          .slice(0, 12)
+        : [];
+      out.push({
+        id,
+        name,
+        ...(defaultReasoningLevel ? { defaultReasoningLevel } : {}),
+        ...(supportedReasoningLevels.length ? { supportedReasoningLevels } : {}),
+      });
       if (out.length >= 30) break;
     }
     return out;
@@ -674,11 +689,16 @@ export function detectCodexCli({ customPath = '', home = homedir(), env = proces
 
   let configText = '';
   let configuredModel = '';
+  let configuredReasoningEffort = '';
   if (existsSync(configFile)) {
     try {
       configText = readFileSync(configFile, 'utf8');
       const m = /^\s*model\s*=\s*["']([^"']+)["']/m.exec(configText);
       if (m && /^[a-zA-Z0-9._:/-]{1,96}$/.test(m[1])) configuredModel = m[1].trim();
+      const me = /^\s*model_reasoning_effort\s*=\s*["']([^"']+)["']/m.exec(configText);
+      if (me && [...REASONING_EFFORTS, 'ultra', 'persistent'].includes(me[1].trim().toLowerCase())) {
+        configuredReasoningEffort = me[1].trim().toLowerCase();
+      }
     } catch {}
   }
   const cachedModels = readCodexCachedModels(modelsCacheFile);
@@ -730,6 +750,7 @@ export function detectCodexCli({ customPath = '', home = homedir(), env = proces
     hasAuthFile,
     hasEnvApiKey,
     configuredModel,
+    configuredReasoningEffort,
     cachedModels,
     authReadyHint: Boolean(hasAuthFile || hasEnvApiKey),
   };
@@ -739,6 +760,7 @@ export function buildCodexSpawnSpec({
   detected,
   permissionMode = 'read-only',
   model = '',
+  reasoningEffort = '',
   sessionId = '',
   extraDirs = [],
   env = process.env,
@@ -751,6 +773,8 @@ export function buildCodexSpawnSpec({
     : 'read-only';
   const cleanModel = String(model || '').trim();
   const useModel = cleanModel && cleanModel !== 'default' && /^[a-zA-Z0-9._:/-]{1,96}$/.test(cleanModel) ? cleanModel : '';
+  const cleanEffort = String(reasoningEffort || '').trim().toLowerCase();
+  const useEffort = cleanEffort && cleanEffort !== 'default' && REASONING_EFFORTS.includes(cleanEffort) ? cleanEffort : '';
   const cleanSid = String(sessionId || '').trim();
   const isResume = Boolean(cleanSid && /^[a-zA-Z0-9._-]{6,120}$/.test(cleanSid));
 
@@ -758,10 +782,12 @@ export function buildCodexSpawnSpec({
   if (isResume) {
     args.push('--sandbox', safePerm, 'resume', '--json', '--skip-git-repo-check');
     if (useModel) args.push('-m', useModel);
+    if (useEffort) args.push('-c', `model_reasoning_effort=${useEffort}`);
     args.push(cleanSid, '-');
   } else {
     args.push('--json', '--skip-git-repo-check', '--sandbox', safePerm);
     if (useModel) args.push('-m', useModel);
+    if (useEffort) args.push('-c', `model_reasoning_effort=${useEffort}`);
     if (Array.isArray(extraDirs)) {
       for (const d of extraDirs.slice(0, 6)) {
         if (typeof d === 'string' && d.trim()) args.push('--add-dir', d.trim());

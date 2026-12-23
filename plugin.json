@@ -1,8 +1,8 @@
 {
   "name": "agy-beautify",
   "displayName": "AGY Beautify",
-  "version": "2.3.3",
-  "description": "Modular all-in-one Antigravity beautification & productivity suite (v2.3.3): 14 independent DIY modules with official plugin UI language toggle (auto / zh-CN / en), layered L1/L2/L3 UI simplification, native Antigravity 2.39+/2.40.0+ system proxy support (No-TUN default-OFF fallback & shortcut-only CDP repair), Windows Electron ASAR handle-lock fix for DSH updater (#19), Codex Desktop App MSIX auto-discovery + GPT-6.3 Astra live models, narrowed conflict detection, narrow-pane popover clamping (#15), custom model-ID regex fix (#14), side-panel Office preview, Feishu/WeCom remote control, 6 atmosphere presets & 8 font packs, TTFT/decode telemetry, Live CoT, and one-click GitHub Release self-update.",
+  "version": "2.3.4",
+  "description": "Modular all-in-one Antigravity beautification & productivity suite (v2.3.4): conversational external subagent sidebar & Smart Matrix v2 routing (#25), dual-mode thought-chain live translator (#26), weekly quota per-conversation & daily attribution ledger (#27), Gemini Helium/4 pricing & fork-dedup fix (#30), new-chat context/speed reset (#29), account-switch quota force-refresh & monitor baseline (#28), macOS restart fix (#22), Linux launcher/desktop override fixes (#23), unpacked DSH support (#20), liquid glass reading card polish (#16), 14 independent DIY modules, official en/zh-CN UI toggle, side-panel Office preview, Feishu/WeCom remote control, and one-click GitHub Release self-update.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "/agy-beautify 打开 AGY Beautify 控制台并用手机扫码绑定飞书/企业微信远程控制",

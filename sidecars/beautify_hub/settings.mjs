@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -144,11 +144,11 @@ export const MODULES_CATALOG = [
   {
     id: 'extSubagent',
     settingKey: 'extSubagentEnabled',
-    name: '多后端外部子代理编排 (DSH / Codex / OpenAI API)',
+    name: '外部子代理协作（Codex / DSH / OpenAI API）',
     shortName: '外部子代理',
     icon: '🤖',
     category: '效率工具',
-    desc: '在会话内嵌控制面板与硬开关，支持调度 DeepSeek Harness (dsh) / Codex CLI / OpenAI 兼容 API 三种引擎作为外部 Subagent 节省主模型额度（默认关闭）',
+    desc: '在会话内嵌控制面板与微信式对话侧栏，支持调度 Codex CLI / DeepSeek Harness (dsh) / OpenAI 兼容 API 三种引擎作为外部子代理节省主模型额度（默认关闭）',
     defaultEnabled: false,
     conflictRisk: 'low',
   },
@@ -240,6 +240,7 @@ export const DEFAULT_SETTINGS = {
   showQuotaInFooter: true,
   compactCapsule: 'auto', // 'auto' | 'compact' | 'full'
   showSidebarMonitor: true,
+  monitorSinceMs: 0,
   showSidebarDock: true,
   sidebarDockCollapsed: false,
   contextCompactEnabled: true,
@@ -288,6 +289,18 @@ export const DEFAULT_SETTINGS = {
   officePreviewEnabled: true,
   // Module 11: Live Chain-of-Thought & Step Activity Ticker
   showLiveThoughtChain: true,
+  thoughtTranslateMode: 'off', // 'off' | 'machine' | 'ai' (opt-in by default; zero unsolicited network calls)
+  thoughtTranslateScope: 'live', // 'live' | 'native' | 'both'
+  thoughtTranslateView: 'translated', // 'translated' | 'bilingual' | 'raw'
+  thoughtTranslateTargetLang: 'zh-CN', // 'zh-CN' | 'zh-TW' | 'en' | 'ja' | 'ko'
+  thoughtTranslateAiConnId: '', // optional reuse of extSubagentApiConnections id
+  thoughtTranslateAiBaseUrl: '',
+  thoughtTranslateAiModel: '',
+  thoughtTranslateAiStyle: 'technical', // 'technical' | 'concise'
+  thoughtTranslateAiFallback: true,
+  thoughtTranslateAiDisableThinking: true,
+  thoughtTranslateStreamPolicy: 'hybrid', // 'hybrid' | 'realtime' | 'settled'
+  thoughtTranslateKeepAfterDone: true,
   // Module 13: Multi-Backend External Subagent Orchestrator (DSH / Codex CLI / OpenAI API)
   extSubagentEnabled: false,
   extSubagentGlobalEnabled: false,
@@ -298,6 +311,7 @@ export const DEFAULT_SETTINGS = {
   extSubagentAuthMode: 'desktop-models', // 'desktop-models' | 'auto' | 'deepseek-account' | 'deepseek-official'
   extSubagentProvider: '', // '' = auto-pick Desktop 0x free model
   extSubagentModel: '',
+  extSubagentReasoningEffort: '', // '' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
   extSubagentRoutingPolicy: 'orchestrator-free', // 'user-locked' | 'orchestrator-free' | 'orchestrator-any'
   extSubagentAllowedModels: [],
   extSubagentRolePresets: [
@@ -1024,6 +1038,7 @@ export function sanitizeSettings(raw) {
     showQuotaInFooter: bool('showQuotaInFooter', DEFAULT_SETTINGS.showQuotaInFooter),
     compactCapsule: oneOf(obj.compactCapsule, ['auto', 'compact', 'full'], DEFAULT_SETTINGS.compactCapsule),
     showSidebarMonitor: bool('showSidebarMonitor', DEFAULT_SETTINGS.showSidebarMonitor),
+    monitorSinceMs: Math.max(0, Math.floor(Number(obj.monitorSinceMs) || 0)),
     showSidebarDock: bool('showSidebarDock', DEFAULT_SETTINGS.showSidebarDock),
     sidebarDockCollapsed: bool('sidebarDockCollapsed', DEFAULT_SETTINGS.sidebarDockCollapsed),
     contextCompactEnabled: bool('contextCompactEnabled', DEFAULT_SETTINGS.contextCompactEnabled),
@@ -1070,6 +1085,24 @@ export function sanitizeSettings(raw) {
     noTunNoticeDismissed: bool('noTunNoticeDismissed', DEFAULT_SETTINGS.noTunNoticeDismissed),
     officePreviewEnabled: bool('officePreviewEnabled', DEFAULT_SETTINGS.officePreviewEnabled),
     showLiveThoughtChain: bool('showLiveThoughtChain', DEFAULT_SETTINGS.showLiveThoughtChain),
+    thoughtTranslateMode: oneOf(obj.thoughtTranslateMode, ['off', 'machine', 'ai'], DEFAULT_SETTINGS.thoughtTranslateMode),
+    thoughtTranslateScope: oneOf(obj.thoughtTranslateScope, ['live', 'native', 'both'], DEFAULT_SETTINGS.thoughtTranslateScope),
+    thoughtTranslateView: oneOf(obj.thoughtTranslateView, ['translated', 'bilingual', 'raw'], DEFAULT_SETTINGS.thoughtTranslateView),
+    thoughtTranslateTargetLang: oneOf(obj.thoughtTranslateTargetLang, ['zh-CN', 'zh-TW', 'en', 'ja', 'ko'], DEFAULT_SETTINGS.thoughtTranslateTargetLang),
+    thoughtTranslateAiConnId: typeof obj.thoughtTranslateAiConnId === 'string'
+      ? obj.thoughtTranslateAiConnId.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '-').slice(0, 32)
+      : DEFAULT_SETTINGS.thoughtTranslateAiConnId,
+    thoughtTranslateAiBaseUrl: typeof obj.thoughtTranslateAiBaseUrl === 'string'
+      ? obj.thoughtTranslateAiBaseUrl.trim().slice(0, 240)
+      : DEFAULT_SETTINGS.thoughtTranslateAiBaseUrl,
+    thoughtTranslateAiModel: typeof obj.thoughtTranslateAiModel === 'string'
+      ? obj.thoughtTranslateAiModel.trim().slice(0, 96)
+      : DEFAULT_SETTINGS.thoughtTranslateAiModel,
+    thoughtTranslateAiStyle: oneOf(obj.thoughtTranslateAiStyle, ['technical', 'concise'], DEFAULT_SETTINGS.thoughtTranslateAiStyle),
+    thoughtTranslateAiFallback: bool('thoughtTranslateAiFallback', DEFAULT_SETTINGS.thoughtTranslateAiFallback),
+    thoughtTranslateAiDisableThinking: bool('thoughtTranslateAiDisableThinking', DEFAULT_SETTINGS.thoughtTranslateAiDisableThinking),
+    thoughtTranslateStreamPolicy: oneOf(obj.thoughtTranslateStreamPolicy, ['hybrid', 'realtime', 'settled'], DEFAULT_SETTINGS.thoughtTranslateStreamPolicy),
+    thoughtTranslateKeepAfterDone: bool('thoughtTranslateKeepAfterDone', DEFAULT_SETTINGS.thoughtTranslateKeepAfterDone),
     extSubagentEnabled: bool('extSubagentEnabled', DEFAULT_SETTINGS.extSubagentEnabled),
     extSubagentGlobalEnabled: bool('extSubagentGlobalEnabled', DEFAULT_SETTINGS.extSubagentGlobalEnabled),
     extSubagentBackend: oneOf(obj.extSubagentBackend, ['deepseek-harness', 'codex-cli', 'openai-api'], DEFAULT_SETTINGS.extSubagentBackend),
@@ -1105,6 +1138,7 @@ export function sanitizeSettings(raw) {
     extSubagentModel: typeof obj.extSubagentModel === 'string' && /^[a-zA-Z0-9._:/-]{0,96}$/.test(obj.extSubagentModel.trim()) && String(obj.extSubagentProvider || '').trim() !== 'chatgpt-siwc'
       ? obj.extSubagentModel.trim()
       : DEFAULT_SETTINGS.extSubagentModel,
+    extSubagentReasoningEffort: oneOf(obj.extSubagentReasoningEffort, ['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'], DEFAULT_SETTINGS.extSubagentReasoningEffort),
     extSubagentRoutingPolicy: oneOf(obj.extSubagentRoutingPolicy, ['user-locked', 'orchestrator-free', 'orchestrator-any'], DEFAULT_SETTINGS.extSubagentRoutingPolicy),
     extSubagentAllowedModels: Array.isArray(obj.extSubagentAllowedModels)
       ? obj.extSubagentAllowedModels.filter(x => typeof x === 'string' && /^[a-zA-Z0-9._-]+::[a-zA-Z0-9._:/-]+$/.test(x.trim())).map(x => x.trim()).slice(0, 60)
@@ -1140,13 +1174,18 @@ export function sanitizeSettings(raw) {
 
 export function createSettingsStore(filePath = getSettingsFilePath()) {
   let cached = null;
+  let cachedMtimeMs = -1;
   const existedAtStart = existsSync(filePath);
   const read = () => {
-    if (cached) return cached;
+    let diskMtimeMs = -1;
+    try { diskMtimeMs = statSync(filePath).mtimeMs; } catch {}
+    if (cached && diskMtimeMs === cachedMtimeMs) return cached;
     try {
       cached = sanitizeSettings(JSON.parse(readFileSync(filePath, 'utf8')));
+      cachedMtimeMs = diskMtimeMs;
     } catch {
       cached = sanitizeSettings(DEFAULT_SETTINGS);
+      cachedMtimeMs = -1;
     }
     return cached;
   };
@@ -1154,6 +1193,7 @@ export function createSettingsStore(filePath = getSettingsFilePath()) {
     cached = sanitizeSettings(next);
     mkdirSync(dirname(filePath), { recursive: true });
     writeFileSync(filePath, JSON.stringify(cached, null, 2) + '\n', 'utf8');
+    try { cachedMtimeMs = statSync(filePath).mtimeMs; } catch {}
     return cached;
   };
   const update = patch => write({ ...read(), ...(patch && typeof patch === 'object' ? patch : {}) });

@@ -64,9 +64,14 @@ export const DSH_MCP_TOOLS = [
           enum: ['read-only', 'workspace-write', 'danger-full-access'],
           description: 'Requested sandbox mode. Cannot exceed the permission ceiling configured by the user in the control panel.',
         },
+        reasoning_effort: {
+          type: 'string',
+          enum: ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
+          description: 'Optional thinking/reasoning effort override (for Codex CLI or compatible OpenAI API models). Omit to follow user panel / Codex config.',
+        },
         session_id: {
           type: 'string',
-          description: 'Optional DeepSeek Harness sessionId from a prior dsh_run call to continue that exact session. When omitted and auto-sticky reuse is enabled, the warm session for this role+model is reused automatically for 80-95% KV cache hit.',
+          description: 'Optional subagent sessionId from a prior dsh_run call to continue that exact session. When omitted and auto-sticky reuse is enabled, the warm session for this role+model is reused automatically for 80-95% KV cache hit.',
         },
         new_session: {
           type: 'boolean',
@@ -105,7 +110,7 @@ export const DSH_MCP_TOOLS = [
   {
     name: 'dsh_status',
     description:
-      'Inspect live progress, recent tool steps, token/cache usage, or final result of an external DeepSeek Harness CLI subagent job (by job_id) or list recent jobs for this conversation.',
+      'Inspect live progress, recent tool steps, token/cache usage, or final result of an External Subagent job (Codex CLI / DeepSeek Harness / OpenAI API, by job_id) or list recent jobs for this conversation.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -126,13 +131,13 @@ export const DSH_MCP_TOOLS = [
   },
   {
     name: 'dsh_stop',
-    description: 'Immediately terminate a running external DeepSeek Harness CLI subagent process tree by job_id.',
+    description: 'Immediately terminate a running External Subagent process tree (Codex CLI / DeepSeek Harness / OpenAI API) by job_id.',
     inputSchema: {
       type: 'object',
       properties: {
         job_id: {
           type: 'string',
-          description: 'Job ID of the running DeepSeek Harness subagent to terminate.',
+          description: 'Job ID of the running External Subagent to terminate.',
         },
       },
       required: ['job_id'],
@@ -140,7 +145,7 @@ export const DSH_MCP_TOOLS = [
   },
   {
     name: 'dsh_info',
-    description: 'Inspect whether External Subagent (DeepSeek Harness CLI) is enabled for this conversation, plus the user\'s default Desktop model, routing policy (user-locked vs orchestrator-free vs orchestrator-any), allowed free/whitelisted models, role presets, permission ceiling, and anti-ban circuit breakers.',
+    description: 'Inspect whether External Subagent (Codex CLI / DeepSeek Harness / OpenAI API) is enabled for this conversation, plus the user\'s default model, routing policy (user-locked vs orchestrator-free vs orchestrator-any), allowed free/whitelisted models, role presets, permission ceiling, and anti-ban circuit breakers.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -228,7 +233,7 @@ function formatCompactJobForLlm(job, configDir = '') {
     `[${backendTag} · ${job.status}${job.autoFinalized ? ' · auto-finalized' : ''}]`,
     `- job_id: ${job.jobId}`,
     `- session_id: ${job.sessionId || '(none)'} (${reuseLabel})`,
-    `- model: ${modelLabel} | role: ${job.role}${job.roleId ? ` (${job.roleId})` : ''} | permission: ${job.permissionMode} | duration: ${((job.durationMs || 0) / 1000).toFixed(1)}s`,
+    `- model: ${modelLabel}${job.reasoningEffort ? ` (effort: ${job.reasoningEffort})` : ''} | role: ${job.role}${job.roleId ? ` (${job.roleId})` : ''} | permission: ${job.permissionMode} | duration: ${((job.durationMs || 0) / 1000).toFixed(1)}s`,
     `- tokens: prompt=${promptTok} (cache_read=${usage.cacheReadTokens || 0}, input_cache_hit=${cachePct}%), output=${usage.outputTokens || 0}, total=${usage.totalTokens || 0}`,
   ];
   if (job.policyNote) lines.push(`- policy_note: ${job.policyNote}`);
@@ -307,7 +312,7 @@ export async function executeDshMcpTool(name, args = {}, { configDir = getExtSub
       return {
         content: [{
           type: 'text',
-          text: 'External Subagent (DeepSeek Harness CLI) is currently DISABLED in the AGY Beautify control panel for this conversation. Do NOT retry dsh_run; use Antigravity built-in subagents (invoke_subagent) or native tools instead.',
+          text: 'External Subagent (Codex CLI / DeepSeek Harness / OpenAI API) is currently DISABLED in the AGY Beautify control panel for this conversation. Do NOT retry dsh_run; use Antigravity built-in subagents (invoke_subagent) or native tools instead.',
         }],
         isError: true,
       };
@@ -322,6 +327,7 @@ export async function executeDshMcpTool(name, args = {}, { configDir = getExtSub
       provider: a.provider || '',
       model: a.model || '',
       permissionMode: a.permission_mode || '',
+      reasoningEffort: a.reasoning_effort || '',
       sessionId: a.session_id || '',
       newSession: Boolean(a.new_session),
       contextFiles: Array.isArray(a.context_files) ? a.context_files : [],
@@ -363,6 +369,7 @@ export async function executeDshMcpTool(name, args = {}, { configDir = getExtSub
       status: j.status,
       role: j.role,
       model: `${j.provider ? j.provider + '::' : ''}${j.model}`,
+      reasoning_effort: j.reasoningEffort || '',
       free: Boolean(j.isFreeModel),
       session_id: j.sessionId,
       session_reuse: j.sessionReuseMode || 'fresh',

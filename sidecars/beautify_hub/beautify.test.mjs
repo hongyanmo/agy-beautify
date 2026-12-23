@@ -24,6 +24,7 @@ import {
   computeTimeoutPlan,
   createExtSubagentManager,
   DEFAULT_EXT_SUBAGENT_STATE,
+  formatReasoningEffortLabel,
   getConversationToggleState,
   isExtSubagentEffective,
   isRiskOrRateLimitError,
@@ -33,6 +34,7 @@ import {
   ORCHESTRATION_MODES,
   parseDesktopModelCatalog,
   parseDshJsonLine,
+  parseMainModelLabel,
   pickDefaultModelTarget,
   readExtSubagentState,
   readNativeDshOfficialModels,
@@ -76,6 +78,7 @@ import {
 } from './im_bridge.mjs';
 import {
   computeChatPopoverLayout,
+  computeSubagentSidebarLayout,
   createComposerOriginResolver,
   discoverHostAntigravityCdpPorts,
   discoverLinuxProcCdpHints,
@@ -101,6 +104,8 @@ import {
   uriOrPathToLocal,
 } from './path_utils.mjs';
 import {
+  buildCleanRestartEnv,
+  buildMacStopAntigravityScript,
   buildPosixCliProxySh,
   buildPosixLauncherSh,
   buildWindowsLauncherPs1,
@@ -115,6 +120,7 @@ import {
   repairLinuxCdpDesktopEntry,
   repairWindowsCdpShortcuts,
   resolveAntigravityExecutable,
+  resolveMacAppBundleFromExe,
   restoreLinuxCdpDesktopEntry,
   syncLinuxDesktopEntries,
   syncLinuxUserEnv,
@@ -146,12 +152,14 @@ import {
   computeDecodeSpeed,
   createTelemetryEngine,
   detectModelProvider,
+  detectQuotaPoolKey,
   estimatePostCompactContext,
   estimateRequestCostUsd,
   evaluateTurnCompletion,
   extractPrimaryCommand,
   extractThoughtFromStepPayload,
   formatToolStepLabel,
+  getModelPricingUsdPerM,
   normalizeModelFamily,
   parseQuotaGroups,
 } from './telemetry.mjs';
@@ -274,8 +282,8 @@ test('path_utils resolves Windows file URIs and explorer select args cleanly', (
 test('telemetry engine estimates USD cost, cache savings, achievements and reads real local DBs', () => {
   assert.equal(normalizeModelFamily('Gemini 4 Neon (XHigh)'), 'Gemini 4 Neon');
   const cost = estimateRequestCostUsd({ modelDisplayName: 'Gemini 4 Neon (XHigh)', uncachedIn: 1_000_000, cachedIn: 2_000_000, totalOut: 100_000 });
-  assert.equal(Math.round(cost.totalUsd * 100) / 100, 4.5); // 2.5 + 0.5 + 1.5
-  assert.equal(Math.round(cost.savedUsd * 100) / 100, 4.5); // 2M * (2.5 - 0.25)
+  assert.equal(Math.round(cost.totalUsd * 100) / 100, 4.8); // 3.0 + 0.3 + 1.5
+  assert.equal(Math.round(cost.savedUsd * 100) / 100, 5.7); // 2M * (3.0 - 0.15)
 
   const engine = createTelemetryEngine();
   const dash = engine.getUsageDashboard();
@@ -4936,68 +4944,225 @@ test('Issue #19 regression: .asar probes use original-fs/noAsar without locking 
   }
 });
 
-test('DSH bundle detection & model parsing support unpacked resources/app and app.asar.unpacked layouts', () => {
-  const root = mkdtempSync(join(tmpdir(), 'agy-dsh-unpacked-'));
+test('Conversational Subagent Sidebar, unified branding, thinking strength & main-agent sender tracking', async () => {
+  // 1. parseMainModelLabel & formatReasoningEffortLabel
+  assert.deepEqual(parseMainModelLabel('Gemini 4 Neon (XHigh)'), {
+    displayName: 'Gemini 4 Neon',
+    effort: 'XHigh',
+    raw: 'Gemini 4 Neon (XHigh)',
+  });
+  assert.deepEqual(parseMainModelLabel('Claude Opus 4.6 (Thinking)'), {
+    displayName: 'Claude Opus 4.6',
+    effort: 'Thinking',
+    raw: 'Claude Opus 4.6 (Thinking)',
+  });
+  assert.deepEqual(parseMainModelLabel('GPT-6.3 Astra'), {
+    displayName: 'GPT-6.3 Astra',
+    effort: '',
+    raw: 'GPT-6.3 Astra',
+  });
+  assert.deepEqual(parseMainModelLabel('No Model Selected'), { displayName: '', effort: '', raw: '' });
+  assert.deepEqual(parseMainModelLabel('Select model'), { displayName: '', effort: '', raw: '' });
+  assert.deepEqual(parseMainModelLabel('未选模型'), { displayName: '', effort: '', raw: '' });
+  assert.equal(formatReasoningEffortLabel('xhigh', 'codex-cli'), 'XHigh');
+  assert.equal(formatReasoningEffortLabel('deep', 'deepseek-harness'), '深度思考');
+  assert.equal(formatReasoningEffortLabel('', 'deepseek-harness'), '标准');
+
+  // 2. Codex config.toml model_reasoning_effort & models_cache.json reasoning metadata + -c flag
+  const codexHome = mkdtempSync(join(tmpdir(), 'agy-cdx-effort-'));
   try {
-    const installDir = join(root, 'DeepSeek Harness');
-    const resourcesDir = join(installDir, 'resources');
-    const exeFile = process.platform === 'win32'
-      ? join(installDir, 'DeepSeek Harness.exe')
-      : (process.platform === 'darwin'
-        ? join(installDir, 'Contents', 'MacOS', 'DeepSeek Harness')
-        : join(installDir, 'deepseek-harness'));
-    const realResourcesDir = process.platform === 'darwin'
-      ? join(installDir, 'Contents', 'Resources')
-      : resourcesDir;
-    const dshBin = process.platform === 'win32'
-      ? join(realResourcesDir, 'runtime', 'cli', 'bin', 'dsh.cmd')
-      : join(realResourcesDir, 'runtime', 'cli', 'bin', 'dsh');
-    mkdirSync(join(exeFile, '..'), { recursive: true });
-    mkdirSync(join(dshBin, '..'), { recursive: true });
-    writeFileSync(exeFile, 'stub');
-    writeFileSync(dshBin, 'stub');
+    const fakeBin = join(codexHome, process.platform === 'win32' ? 'codex.exe' : 'codex');
+    writeFileSync(fakeBin, 'stub');
+    writeFileSync(join(codexHome, 'auth.json'), '{"tokens":{"access_token":"ok"}}');
+    writeFileSync(join(codexHome, 'config.toml'), 'model = "gpt-6.3-astra"\nmodel_reasoning_effort = "high"\n');
+    writeFileSync(join(codexHome, 'models_cache.json'), JSON.stringify({
+      models: [
+        {
+          slug: 'gpt-6.3-astra',
+          display_name: 'GPT-6.3-Astra',
+          visibility: 'list',
+          default_reasoning_level: 'low',
+          supported_reasoning_levels: [{ effort: 'low' }, { effort: 'high' }, { effort: 'xhigh' }],
+        },
+      ],
+    }));
 
-    const appDir = join(realResourcesDir, 'app');
-    const cliJs = join(appDir, 'dsh', 'node_modules', '@deepseek-ai', 'dsh-desktop-host', 'lib', 'cli.js');
-    const llmIndex = join(appDir, 'dsh', 'node_modules', '@deepseek-ai', 'dsh-llm-deepseek', 'lib', 'index.js');
-    mkdirSync(join(cliJs, '..'), { recursive: true });
-    mkdirSync(join(llmIndex, '..'), { recursive: true });
-    writeFileSync(cliJs, '// stub cli');
-    writeFileSync(llmIndex, "const DEFAULT_MODELS = [{ id: 'deepseek-flash', name: 'DeepSeek-V4.1-Flash' }];\n");
+    const det = detectCodexCli({
+      customPath: fakeBin,
+      home: codexHome,
+      env: { CODEX_HOME: codexHome, PATH: '' },
+    });
+    assert.equal(det.installed, true);
+    assert.equal(det.configuredReasoningEffort, 'high');
+    assert.equal(det.cachedModels[0].defaultReasoningLevel, 'low');
+    assert.deepEqual(det.cachedModels[0].supportedReasoningLevels, ['low', 'high', 'xhigh']);
 
-    const detApp = resolveDesktopBundleFromPath(dshBin);
-    assert.ok(detApp);
-    assert.equal(detApp.mode, 'electron-direct');
-    assert.equal(detApp.appAsarPath, appDir);
-    assert.equal(detApp.cliJsPath, cliJs);
+    const freshSpec = buildCodexSpawnSpec({
+      detected: det,
+      permissionMode: 'read-only',
+      model: 'gpt-6.3-astra',
+      reasoningEffort: 'xhigh',
+    });
+    assert.deepEqual(freshSpec.args.slice(0, 8), ['-a', 'never', 'exec', '--json', '--skip-git-repo-check', '--sandbox', 'read-only', '-m']);
+    assert.ok(freshSpec.args.includes('-c') && freshSpec.args.includes('model_reasoning_effort=xhigh'));
 
-    const spec = buildDshSpawnSpec({ detected: { ...detApp, installed: true }, permissionMode: 'read-only' });
-    assert.equal(spec.env.ELECTRON_RUN_AS_NODE, '1');
-    assert.equal(spec.args[0], '--expose-internals');
-    assert.equal(spec.args[1], cliJs);
+    const resSpec = buildCodexSpawnSpec({
+      detected: det,
+      permissionMode: 'workspace-write',
+      model: 'gpt-6.3-astra',
+      reasoningEffort: 'medium',
+      sessionId: 'sess_123456',
+    });
+    assert.ok(resSpec.args.includes('resume'));
+    assert.ok(resSpec.args.includes('-c') && resSpec.args.includes('model_reasoning_effort=medium'));
 
-    const nativeModels = readNativeDshOfficialModels(detApp.appAsarPath);
-    assert.equal(nativeModels.length, 1);
-    assert.equal(nativeModels[0].id, 'deepseek-flash');
-
-    // Also verify resources/app.asar.unpacked fallback takes precedence over resources/app when both exist
-    const unpackedDir = join(realResourcesDir, 'app.asar.unpacked');
-    const unpackedCli = join(unpackedDir, 'dsh', 'node_modules', '@deepseek-ai', 'dsh-desktop-host', 'lib', 'cli.js');
-    mkdirSync(join(unpackedCli, '..'), { recursive: true });
-    writeFileSync(unpackedCli, '// stub unpacked cli');
-    const detUnpacked = resolveDesktopBundleFromPath(installDir);
-    assert.ok(detUnpacked);
-    assert.equal(detUnpacked.appAsarPath, unpackedDir);
-    assert.equal(detUnpacked.cliJsPath, unpackedCli);
-
+    const defSpec = buildCodexSpawnSpec({
+      detected: det,
+      permissionMode: 'read-only',
+      model: 'gpt-6.3-astra',
+      reasoningEffort: 'default',
+    });
+    assert.equal(defSpec.args.includes('-c'), false);
   } finally {
-    
-    rmSync(root, { recursive: true, force: true });
-    
+    rmSync(codexHome, { recursive: true, force: true });
   }
-  
-});
 
+  // 3. computeSubagentSidebarLayout clamps away from right browser pane and adapts to narrow viewports
+  const fullOpen = computeSubagentSidebarLayout({
+    viewportWidth: 1440,
+    viewportHeight: 900,
+    rightPaneLefts: [],
+    preferredWidth: 420,
+  });
+  assert.equal(fullOpen.width, 420);
+  assert.equal(fullOpen.left, 1440 - 12 - 420);
+  assert.equal(fullOpen.isNarrow, false);
+
+  const withRightPane = computeSubagentSidebarLayout({
+    viewportWidth: 1280,
+    viewportHeight: 800,
+    rightPaneLefts: [820],
+    preferredWidth: 420,
+  });
+  assert.ok(withRightPane.left + withRightPane.width <= 812);
+  assert.equal(withRightPane.width, 420);
+
+  const tightSplit = computeSubagentSidebarLayout({
+    viewportWidth: 1000,
+    viewportHeight: 720,
+    rightPaneLefts: [260],
+    preferredWidth: 440,
+  });
+  assert.ok(tightSplit.left + tightSplit.width <= 252);
+  assert.equal(tightSplit.isNarrow, true);
+
+  // 4. Unified branding, slim popover, minimalist WeChat-style sidebar, custom upward pickers, select contrast & i18n
+  const injSrc = readFileSync(new URL('./injector.mjs', import.meta.url), 'utf8');
+  assert.match(injSrc, /#agy-beautify-subagent-chat-host/);
+  assert.match(injSrc, /class="wx-sidebar"/);
+  assert.match(injSrc, /class="chat-launch-card"/);
+  assert.match(injSrc, /id="dshEffortSel"/);
+  assert.match(injSrc, /id="wxModelBtn"/);
+  assert.match(injSrc, /id="wxEffortBtn"/);
+  assert.match(injSrc, /id="wxPickerMenu"/);
+  assert.match(injSrc, /color-scheme:\s*\$\{scheme\}/);
+  assert.match(injSrc, /\.sel option,\s*\.sel optgroup/);
+  assert.match(injSrc, /子代理 开/);
+  assert.match(injSrc, /子代理 关/);
+  assert.doesNotMatch(injSrc, /id="dshQuickInp"/);
+  assert.doesNotMatch(injSrc, /id="wxModelSel"/);
+
+  const html = createSidebarHtml();
+  assert.match(html, /🤖 外部子代理协作/);
+  assert.match(html, /💬 外部子代理对话记录/);
+  assert.match(html, /id="selExtReasoningEffort"/);
+  assert.match(html, /--agy-select-bg/);
+  assert.match(html, /\.dsh-select option,\s*\.dsh-select optgroup/);
+  assert.doesNotThrow(() => new Function(createSidebarScript()));
+
+  assert.equal(translatePluginUiText('子代理 开', 'en'), 'Subagent On');
+  assert.equal(translatePluginUiText('子代理 运行(2)', 'en'), 'Subagent Run (2)');
+  assert.equal(translatePluginUiText('外部子代理对话', 'en'), 'Subagent Chat');
+  assert.equal(translatePluginUiText('未选模型', 'en'), 'No Model Selected');
+  assert.equal(translatePluginUiText('请配置子代理模型', 'en'), 'Configure Subagent Model');
+  assert.equal(translatePluginUiText('展开全部回复 (820 字)', 'en'), 'Expand full reply (820 chars)');
+  assert.equal(translatePluginUiText('查看执行过程 · 7 步工具 / 4 段思考', 'en'), 'Trace · 7 tools / 4 thoughts');
+  assert.equal(translatePluginUiText('96.5s · 538K · 缓存 88%', 'en'), '96.5s · 538K · Cache 88%');
+  assert.ok(!/[\u3400-\u9fff]/.test(translatePluginUiText('主代理派发外部子代理或你在下方发送指令后，对话内容与执行结果将显示在这里。', 'en')));
+
+  // 5. ext_subagent manager records sender identity, reasoningEffort, redacts taskPreview & blocks 'default' from OpenAI wire payload
+  const mgrDir = mkdtempSync(join(tmpdir(), 'agy-sub-chat-'));
+  try {
+    let lastReqBody = null;
+    const server = http.createServer((req, res) => {
+      const chunks = [];
+      req.on('data', c => chunks.push(c));
+      req.on('end', () => {
+        try { lastReqBody = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch {}
+        res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' });
+        res.write('data: {"id":"c1","choices":[{"delta":{"content":"WeChat bubble reply OK"}}],"usage":{"prompt_tokens":12,"completion_tokens":5,"total_tokens":17}}\n\n');
+        res.write('data: [DONE]\n\n');
+        res.end();
+      });
+    });
+    await new Promise(r => server.listen(0, '127.0.0.1', r));
+    const port = server.address().port;
+    try {
+      const mgr = createExtSubagentManager({
+        configDir: mgrDir,
+        getMainAgentInfo: () => 'Gemini 4 Neon (XHigh)',
+      });
+      mgr.upsertApiConnection({
+        id: 'mock',
+        name: 'MockAPI',
+        baseUrl: `http://127.0.0.1:${port}/v1`,
+        apiKey: 'sk-supersecret-leak-check-123456',
+        wireApi: 'chat',
+        models: [{ id: 'gpt-6.3-astra', name: 'GPT-6.3 Astra' }],
+      });
+      mgr.updateState({
+        moduleEnabled: true,
+        globalEnabled: true,
+        backend: 'openai-api',
+        dshProvider: 'api-mock',
+        dshModel: 'gpt-6.3-astra',
+        reasoningEffort: 'high',
+        permissionMode: 'read-only',
+      });
+      const mainRes = await mgr.runTask({
+        task: 'Please check key sk-supersecret-leak-check-123456 in module X.',
+        role: '代码调研员',
+        conversationId: 'conv-chat-1',
+        fromPanel: false,
+      });
+      assert.equal(mainRes.ok, true);
+      assert.equal(mainRes.job.backend, 'openai-api');
+      assert.equal(mainRes.job.model, 'gpt-6.3-astra');
+      assert.equal(mainRes.job.reasoningEffort, 'high');
+      assert.equal(lastReqBody?.reasoning_effort, 'high');
+      assert.equal(mainRes.job.senderKind, 'main-agent');
+      assert.equal(mainRes.job.senderName, 'Gemini 4 Neon');
+      assert.equal(mainRes.job.senderEffort, 'XHigh');
+      assert.ok(!mainRes.job.taskFull.includes('sk-supersecret-leak-check-123456'));
+      assert.ok(!mainRes.job.taskPreview.includes('sk-supersecret-leak-check-123456'));
+
+      const userRes = await mgr.runTask({
+        task: 'Manual follow-up from sidebar',
+        conversationId: 'conv-chat-1',
+        reasoningEffort: 'default',
+        fromPanel: true,
+      });
+      assert.equal(userRes.ok, true);
+      assert.equal(userRes.job.senderKind, 'user');
+      assert.equal(userRes.job.senderName, '你');
+      assert.equal(lastReqBody?.reasoning_effort, undefined);
+    } finally {
+      server.close();
+    }
+  } finally {
+    rmSync(mgrDir, { recursive: true, force: true });
+  }
+});
 
 test('Antigravity executable resolution, launcher stale-exe refresh & Linux desktop override recovery', () => {
   const root = mkdtempSync(join(tmpdir(), 'agy-exe-desktop-fix-'));
@@ -5114,6 +5279,94 @@ test('Antigravity executable resolution, launcher stale-exe refresh & Linux desk
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('DSH bundle detection & model parsing support unpacked resources/app and app.asar.unpacked layouts', () => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-dsh-unpacked-'));
+  try {
+    const installDir = join(root, 'DeepSeek Harness');
+    const resourcesDir = join(installDir, 'resources');
+    const exeFile = process.platform === 'win32'
+      ? join(installDir, 'DeepSeek Harness.exe')
+      : (process.platform === 'darwin'
+        ? join(installDir, 'Contents', 'MacOS', 'DeepSeek Harness')
+        : join(installDir, 'deepseek-harness'));
+    const realResourcesDir = process.platform === 'darwin'
+      ? join(installDir, 'Contents', 'Resources')
+      : resourcesDir;
+    const dshBin = process.platform === 'win32'
+      ? join(realResourcesDir, 'runtime', 'cli', 'bin', 'dsh.cmd')
+      : join(realResourcesDir, 'runtime', 'cli', 'bin', 'dsh');
+    mkdirSync(join(exeFile, '..'), { recursive: true });
+    mkdirSync(join(dshBin, '..'), { recursive: true });
+    writeFileSync(exeFile, 'stub');
+    writeFileSync(dshBin, 'stub');
+
+    const appDir = join(realResourcesDir, 'app');
+    const cliJs = join(appDir, 'dsh', 'node_modules', '@deepseek-ai', 'dsh-desktop-host', 'lib', 'cli.js');
+    const llmIndex = join(appDir, 'dsh', 'node_modules', '@deepseek-ai', 'dsh-llm-deepseek', 'lib', 'index.js');
+    mkdirSync(join(cliJs, '..'), { recursive: true });
+    mkdirSync(join(llmIndex, '..'), { recursive: true });
+    writeFileSync(cliJs, '// stub cli');
+    writeFileSync(llmIndex, "const DEFAULT_MODELS = [{ id: 'deepseek-flash', name: 'DeepSeek-V4.1-Flash' }];\n");
+
+    const detApp = resolveDesktopBundleFromPath(dshBin);
+    assert.ok(detApp);
+    assert.equal(detApp.mode, 'electron-direct');
+    assert.equal(detApp.appAsarPath, appDir);
+    assert.equal(detApp.cliJsPath, cliJs);
+
+    const spec = buildDshSpawnSpec({ detected: { ...detApp, installed: true }, permissionMode: 'read-only' });
+    assert.equal(spec.env.ELECTRON_RUN_AS_NODE, '1');
+    assert.equal(spec.args[0], '--expose-internals');
+    assert.equal(spec.args[1], cliJs);
+
+    const nativeModels = readNativeDshOfficialModels(detApp.appAsarPath);
+    assert.equal(nativeModels.length, 1);
+    assert.equal(nativeModels[0].id, 'deepseek-flash');
+
+    // Also verify resources/app.asar.unpacked fallback takes precedence over resources/app when both exist
+    const unpackedDir = join(realResourcesDir, 'app.asar.unpacked');
+    const unpackedCli = join(unpackedDir, 'dsh', 'node_modules', '@deepseek-ai', 'dsh-desktop-host', 'lib', 'cli.js');
+    mkdirSync(join(unpackedCli, '..'), { recursive: true });
+    writeFileSync(unpackedCli, '// stub unpacked cli');
+    const detUnpacked = resolveDesktopBundleFromPath(installDir);
+    assert.ok(detUnpacked);
+    assert.equal(detUnpacked.appAsarPath, unpackedDir);
+    assert.equal(detUnpacked.cliJsPath, unpackedCli);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Issue #22 regression: macOS restart helpers strip ELECTRON_RUN_AS_NODE, use pgrep/pkill -a, and resolve .app bundle', () => {
+  const cleaned = buildCleanRestartEnv({
+    PATH: '/usr/bin',
+    ELECTRON_RUN_AS_NODE: '1',
+    NODE_OPTIONS: '--max-old-space-size=4096',
+    NODE_PATH: '/some/path',
+    ELECTRON_NO_ATTACH_CONSOLE: '1',
+    HOME: '/Users/demo',
+  });
+  assert.equal(cleaned.ELECTRON_RUN_AS_NODE, undefined);
+  assert.equal(cleaned.NODE_OPTIONS, undefined);
+  assert.equal(cleaned.NODE_PATH, undefined);
+  assert.equal(cleaned.ELECTRON_NO_ATTACH_CONSOLE, undefined);
+  assert.equal(cleaned.PATH, '/usr/bin');
+  assert.equal(cleaned.HOME, '/Users/demo');
+
+  const stopSh = buildMacStopAntigravityScript();
+  assert.match(stopSh, /pgrep -a -x "Antigravity"/);
+  assert.match(stopSh, /pkill -a -TERM -x "Antigravity"/);
+  assert.match(stopSh, /pkill -a -KILL -x "Antigravity"/);
+  assert.match(stopSh, /pkill -a -TERM -f "language_server/);
+
+  assert.equal(resolveMacAppBundleFromExe('/Applications/Antigravity.app/Contents/MacOS/Antigravity'), '/Applications/Antigravity.app');
+  assert.equal(resolveMacAppBundleFromExe('/Users/demo/Applications/Antigravity Beta.app/Contents/MacOS/Antigravity'), '/Users/demo/Applications/Antigravity Beta.app');
+  assert.equal(resolveMacAppBundleFromExe('/usr/bin/antigravity'), '');
+
+  const launcher = buildPosixLauncherSh();
+  assert.match(launcher, /unset ELECTRON_RUN_AS_NODE NODE_OPTIONS NODE_PATH ELECTRON_NO_ATTACH_CONSOLE/);
 });
 
 test('Smart-Matrix orchestration mode: settings, UI button, English i18n desc, PreInvocation cadence & PreToolUse gating', () => {
@@ -5261,6 +5514,307 @@ test('Smart-Matrix: session start, overrides, signature transitions and legacy c
   }
 });
 
+test('Live Thought Chain dual-mode translator: full thought (>600 chars), code masking, GTX->Bing fallback, para cache & AI polish', async () => {
+  const {
+    createThoughtTranslator,
+    maskCodeSpans,
+    restoreCodeSpans,
+    needsTranslation,
+    assertAllowedMtUrl,
+  } = await import('./thought_translator.mjs');
+
+  // 1. Code masking & restore preserves inline code and fenced blocks
+  const sample = 'Check `syncLiveThoughtChain()` in `injector.mjs`:\n```js\nconst x = 1;\n```\nThen return.';
+  const { masked, spans, tag } = maskCodeSpans(sample);
+  assert.ok(!masked.includes('syncLiveThoughtChain'));
+  assert.ok(!masked.includes('const x = 1'));
+  const simulatedMt = masked.replace('Check', '检查').replace('Then return.', '然后返回。').replace(`__${tag}_0__`, `__ ${tag} _ 0 __`);
+  const restored = restoreCodeSpans(simulatedMt, spans, tag);
+  assert.match(restored, /`syncLiveThoughtChain\(\)`/);
+  assert.match(restored, /const x = 1;/);
+
+  // 2. Language detection heuristic
+  assert.equal(needsTranslation('我已经检查完了全部代码，准备开始修改设置面板。', 'zh-CN'), false);
+  assert.equal(needsTranslation('I need to inspect telemetry.mjs to verify how full thoughts are parsed.', 'zh-CN'), true);
+  assert.equal(needsTranslation('先看下代码：I need to inspect telemetry.mjs and fix the truncation limit right now.', 'zh-CN'), true);
+  assert.throws(() => assertAllowedMtUrl('http://translate.googleapis.com/x'));
+  assert.throws(() => assertAllowedMtUrl('https://evil.example.com/translate'));
+
+  // 3. Machine translate GTX + incremental paragraph cache + Bing fallback + AI polish + AI fallback
+  const cfgDir = mkdtempSync(join(tmpdir(), 'agy-thought-tr-'));
+  try {
+    let gtxCalls = 0;
+    let bingCalls = 0;
+    let aiCalls = 0;
+    let forceGtx429 = false;
+    let forceAi500 = false;
+
+    const fakeHttp = async (urlStr, opts = {}) => {
+      if (urlStr.startsWith('https://translate.googleapis.com/')) {
+        gtxCalls++;
+        if (forceGtx429) return { status: 429, headers: {}, text: 'rate limited' };
+        const q = new URL(urlStr).searchParams.get('q') || '';
+        return { status: 200, headers: {}, text: JSON.stringify([[[`[GTX译] ${q}`, q]]]) };
+      }
+      if (urlStr.startsWith('https://clients5.google.com/')) {
+        if (forceGtx429) return { status: 429, headers: {}, text: 'rate limited' };
+        const q = new URL(urlStr).searchParams.get('q') || '';
+        return { status: 200, headers: {}, text: JSON.stringify([[`[GDict译] ${q}`, 'en']]) };
+      }
+      if (urlStr.includes('bing.com/translator')) {
+        return {
+          status: 200,
+          headers: {},
+          text: '<script>IG:"TEST_IG";var params_AbusePreventionHelper = [123456, "BING_TOK", 3600000];</script><div data-iid="translator.5023"></div>',
+        };
+      }
+      if (urlStr.includes('bing.com/ttranslatev3')) {
+        bingCalls++;
+        const params = new URLSearchParams(String(opts.body || ''));
+        const txt = params.get('text') || '';
+        return { status: 200, headers: {}, text: JSON.stringify([{ translations: [{ text: `[Bing译] ${txt}` }] }]) };
+      }
+      if (urlStr === 'https://api.deepseek.com/v1/chat/completions') {
+        aiCalls++;
+        if (forceAi500) {
+          return { status: 500, headers: {}, text: JSON.stringify({ error: { message: 'upstream error with sk-secret123456' } }) };
+        }
+        const body = JSON.parse(String(opts.body || '{}'));
+        const userTxt = body.messages?.[1]?.content || '';
+        return {
+          status: 200,
+          headers: {},
+          text: JSON.stringify({ choices: [{ message: { content: `[AI润色] ${userTxt}` } }] }),
+        };
+      }
+      throw new Error(`Unexpected URL: ${urlStr}`);
+    };
+
+    const translator = createThoughtTranslator({
+      configDir: cfgDir,
+      getProxyUrl: async () => 'http://127.0.0.1:7897',
+      httpRequestImpl: fakeHttp,
+    });
+
+    // Paragraph 1 translates via GTX
+    const r1 = await translator.translate('First paragraph checks `settings.mjs`.', { thoughtTranslateMode: 'machine' });
+    assert.equal(r1.ok, true);
+    assert.equal(r1.route, 'gtx');
+    assert.match(r1.translated, /\[GTX译\]/);
+    assert.match(r1.translated, /`settings\.mjs`/);
+    assert.equal(gtxCalls, 1);
+
+    // Growing live thought appends Paragraph 2 -> Paragraph 1 hits paraCache, ONLY Paragraph 2 calls GTX
+    const r2 = await translator.translate(
+      'First paragraph checks `settings.mjs`.\n\nSecond paragraph inspects `injector.mjs`.',
+      { thoughtTranslateMode: 'machine' },
+    );
+    assert.equal(r2.ok, true);
+    assert.equal(gtxCalls, 2);
+    assert.match(r2.translated, /`injector\.mjs`/);
+
+    // GTX 429 triggers automatic fallback to Bing
+    forceGtx429 = true;
+    const r3 = await translator.translate('Third paragraph hits rate limit on GTX.', { thoughtTranslateMode: 'machine' });
+    assert.equal(r3.ok, true);
+    assert.equal(r3.route, 'bing');
+    assert.equal(bingCalls, 1);
+    assert.match(r3.translated, /\[Bing译\]/);
+
+    // AI mode with secure key storage
+    const stAfterKey = translator.saveApiKey('sk-secret1234567890');
+    assert.equal(stAfterKey.hasApiKey, true);
+    assert.ok(!stAfterKey.apiKeyPreview.includes('secret123456'));
+    const aiSettings = {
+      thoughtTranslateMode: 'ai',
+      thoughtTranslateAiBaseUrl: 'https://api.deepseek.com/v1',
+      thoughtTranslateAiModel: 'deepseek-chat',
+      thoughtTranslateAiStyle: 'technical',
+      thoughtTranslateAiFallback: true,
+    };
+    const rAi = await translator.translate('Fourth paragraph should be polished by AI model.', aiSettings);
+    assert.equal(rAi.ok, true);
+    assert.equal(rAi.engine, 'ai');
+    assert.equal(rAi.route, 'deepseek-chat');
+    assert.equal(aiCalls, 1);
+    assert.match(rAi.translated, /\[AI润色\]/);
+
+    // AI failure automatically falls back to free machine translate & redacts API key from reason
+    forceAi500 = true;
+    forceGtx429 = false;
+    translator.clearCache();
+    const rFb = await translator.translate('Fifth paragraph triggers AI error and falls back cleanly.', aiSettings);
+    assert.equal(rFb.ok, true);
+    assert.equal(rFb.fallback, true);
+    assert.equal(rFb.engine, 'machine');
+    assert.ok(!rFb.fallbackReason.includes('sk-secret123456'));
+
+    // 4. Settings store persists all thoughtTranslate* keys
+    const store = createSettingsStore(join(cfgDir, 'settings.json'));
+    const updated = store.update({
+      thoughtTranslateMode: 'ai',
+      thoughtTranslateView: 'bilingual',
+      thoughtTranslateTargetLang: 'zh-TW',
+      thoughtTranslateAiBaseUrl: 'https://api.deepseek.com/v1',
+      thoughtTranslateAiModel: 'deepseek-chat',
+      thoughtTranslateAiStyle: 'concise',
+      thoughtTranslateAiFallback: false,
+    });
+    assert.equal(updated.thoughtTranslateMode, 'ai');
+    assert.equal(updated.thoughtTranslateView, 'bilingual');
+    assert.equal(updated.thoughtTranslateTargetLang, 'zh-TW');
+    assert.equal(updated.thoughtTranslateAiStyle, 'concise');
+    assert.equal(updated.thoughtTranslateAiFallback, false);
+
+    // 5. Telemetry full thought extraction no longer truncates at 600 chars
+    const { DatabaseSync } = await import('node:sqlite');
+    const encodeVarint = n => {
+      const out = [];
+      let v = n >>> 0;
+      while (v >= 0x80) { out.push((v & 0x7f) | 0x80); v >>>= 7; }
+      out.push(v);
+      return Buffer.from(out);
+    };
+    const pbBytesLocal = (fieldNum, val) => {
+      const buf = Buffer.isBuffer(val) ? val : Buffer.from(String(val), 'utf8');
+      return Buffer.concat([encodeVarint((fieldNum << 3) | 2), encodeVarint(buf.length), buf]);
+    };
+    const convDir = join(cfgDir, 'conversations');
+    mkdirSync(convDir, { recursive: true });
+    const db = new DatabaseSync(join(convDir, 'conv-long-thought.db'));
+    db.exec('CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB, step_payload BLOB)');
+    db.exec('CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB)');
+    const longThought = 'A'.repeat(2200) + ' END_MARKER_FULL_THOUGHT';
+    const thoughtPayload = pbBytesLocal(20, pbBytesLocal(3, longThought));
+    db.prepare('INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, ?, ?, ?, ?)').run(0, 14, 3, Buffer.alloc(0), Buffer.alloc(0));
+    db.prepare('INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, ?, ?, ?, ?)').run(1, 15, 2, Buffer.alloc(0), thoughtPayload);
+    db.close();
+    const tEngine = createTelemetryEngine({ conversationDirs: [convDir] });
+    const metrics = tEngine.getConversationMetrics('conv-long-thought');
+    assert.ok(metrics.activity.thoughtText.length > 2200);
+    assert.match(metrics.activity.thoughtText, /END_MARKER_FULL_THOUGHT/);
+
+    // 6. Sidebar UI HTML & JS syntax and controls
+    const html = createSidebarHtml();
+    assert.match(html, /id="cardThoughtTranslate"/);
+    assert.match(html, /id="segThoughtTrMode"/);
+    assert.match(html, /id="segThoughtTrView"/);
+    assert.match(html, /id="btnThoughtTrFetchModels"/);
+    assert.match(html, /id="selThoughtTrModelList"/);
+    assert.doesNotThrow(() => new Function(createSidebarScript()));
+
+    // 7. listModels strips Gemini `models/` prefix and filters non-chat image/tts/embedding models
+    const gmTranslator = createThoughtTranslator({
+      configDir: cfgDir,
+      httpRequestImpl: async urlStr => {
+        if (urlStr === 'https://generativelanguage.googleapis.com/v1beta/openai/models') {
+          return {
+            status: 200,
+            headers: {},
+            text: JSON.stringify({
+              data: [
+                { id: 'models/gemini-3.1-flash-lite' },
+                { id: 'models/gemini-3-flash-preview' },
+                { id: 'models/gemini-2.5-flash-image' },
+                { id: 'models/gemini-2.5-flash-preview-tts' },
+                { id: 'models/embedding-001' },
+              ],
+            }),
+          };
+        }
+        throw new Error(`Unexpected URL: ${urlStr}`);
+      },
+    });
+    const listed = await gmTranslator.listModels({
+      thoughtTranslateAiBaseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    });
+    assert.equal(listed.ok, true);
+    assert.deepEqual(listed.models.map(m => m.id), ['gemini-3-flash-preview', 'gemini-3.1-flash-lite']);
+
+    // 8. Per-BaseURL independent API keys + reasoning_effort minimal with automatic 400 retry + parallel AI blocks
+    const multiDir = mkdtempSync(join(tmpdir(), 'agy-thought-multi-'));
+    try {
+      let sentAuths = [];
+      let effortAttempts = [];
+      let activeConcurrent = 0;
+      let peakConcurrent = 0;
+      const mt2 = createThoughtTranslator({
+        configDir: multiDir,
+        httpRequestImpl: async (urlStr, opts = {}) => {
+          sentAuths.push({ url: urlStr, auth: opts.headers?.Authorization || '' });
+          const body = JSON.parse(String(opts.body || '{}'));
+          effortAttempts.push(body.reasoning_effort ?? null);
+          // Simulate Gemini rejecting reasoning_effort on first call -> automatic 400 retry without it
+          if (urlStr.includes('generativelanguage.googleapis.com') && body.reasoning_effort === 'minimal' && effortAttempts.length === 1) {
+            return { status: 400, headers: {}, text: JSON.stringify({ error: { message: 'unsupported reasoning_effort' } }) };
+          }
+          activeConcurrent++;
+          peakConcurrent = Math.max(peakConcurrent, activeConcurrent);
+          await new Promise(r => setTimeout(r, 15));
+          activeConcurrent--;
+          return {
+            status: 200,
+            headers: {},
+            text: JSON.stringify({ choices: [{ message: { content: `[OK] ${body.messages?.[1]?.content?.slice(0, 12)}` } }] }),
+          };
+        },
+      });
+      mt2.saveApiKey('AQ.GeminiKey1234567890', 'https://generativelanguage.googleapis.com/v1beta/openai');
+      mt2.saveApiKey('sk-DeepSeekKey1234567890', 'https://api.deepseek.com/v1');
+      const pubGm = mt2.getPublicStatus({ thoughtTranslateAiBaseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai' });
+      const pubDs = mt2.getPublicStatus({ thoughtTranslateAiBaseUrl: 'https://api.deepseek.com/v1' });
+      assert.equal(pubGm.savedKeyCount, 2);
+      assert.match(pubGm.apiKeyPreview, /^AQ\.G.*7890$/);
+      assert.match(pubDs.apiKeyPreview, /^sk-D.*7890$/);
+
+      // Gemini auto-retries on 400 without reasoning_effort and uses Gemini key
+      const gRes = await mt2.translate('Translate this thought using Gemini endpoint.', {
+        thoughtTranslateMode: 'ai',
+        thoughtTranslateAiBaseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+        thoughtTranslateAiModel: 'gemini-3.5-flash-lite',
+        thoughtTranslateAiDisableThinking: true,
+        thoughtTranslateAiFallback: false,
+      });
+      assert.equal(gRes.ok, true);
+      assert.equal(sentAuths[0].auth, 'Bearer AQ.GeminiKey1234567890');
+      assert.deepEqual(effortAttempts, ['minimal', null]);
+
+      // DeepSeek uses its own independent key and processes multiple 3200+ char blocks concurrently
+      const bigPara = 'This is an English reasoning paragraph about system design. '.repeat(60);
+      const multiBlockText = `${bigPara}\n\n${bigPara}\n\n${bigPara}`;
+      const dRes = await mt2.translate(multiBlockText, {
+        thoughtTranslateMode: 'ai',
+        thoughtTranslateAiBaseUrl: 'https://api.deepseek.com/v1',
+        thoughtTranslateAiModel: 'deepseek-chat',
+        thoughtTranslateAiFallback: false,
+      });
+      assert.equal(dRes.ok, true);
+      assert.ok(sentAuths.some(a => a.url.includes('deepseek.com') && a.auth === 'Bearer sk-DeepSeekKey1234567890'));
+      assert.ok(peakConcurrent >= 2, `Expected concurrent AI block translation, got peak=${peakConcurrent}`);
+    } finally {
+      try { rmSync(multiDir, { recursive: true, force: true }); } catch {}
+    }
+
+    // 9. New settings fields persist cleanly & telemetry returns thoughtSteps array
+    const s2 = store.update({
+      thoughtTranslateScope: 'both',
+      thoughtTranslateStreamPolicy: 'settled',
+      thoughtTranslateKeepAfterDone: false,
+      thoughtTranslateAiDisableThinking: false,
+    });
+    assert.equal(s2.thoughtTranslateScope, 'both');
+    assert.equal(s2.thoughtTranslateStreamPolicy, 'settled');
+    assert.equal(s2.thoughtTranslateKeepAfterDone, false);
+    assert.equal(s2.thoughtTranslateAiDisableThinking, false);
+    assert.match(html, /id="segThoughtTrScope"/);
+    assert.ok(Array.isArray(metrics.activity.thoughtSteps));
+    assert.equal(metrics.activity.thoughtSteps.length, 1);
+    assert.ok(metrics.activity.turnKey.length > 0);
+  } finally {
+    try { rmSync(cfgDir, { recursive: true, force: true }); } catch {}
+  }
+});
+
 test('Weekly quota attribution: ledger snapshots track measured drops, backfill residual estimate, persist across restart, and translate labels', async () => {
   const { DatabaseSync } = await import('node:sqlite');
   const root = mkdtempSync(join(tmpdir(), 'agy-weekly-quota-'));
@@ -5367,6 +5921,230 @@ test('Weekly quota attribution: ledger snapshots track measured drops, backfill 
     assert.equal(translatePluginUiText('今日周额度', 'en'), 'Today Weekly');
     assert.equal(translatePluginUiText('按周额度', 'en'), 'By Weekly Quota');
   } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Issue #30: Gemini Helium/4 pricing avoids mini substring match and fork conversations are deduplicated', async () => {
+  assert.deepEqual(getModelPricingUsdPerM('Gemini Helium (High)'), { inPerM: 1.5, cachedPerM: 0.075, outPerM: 7.5 });
+  assert.deepEqual(getModelPricingUsdPerM('Gemini 4 Carbon (High)'), { inPerM: 4.0, cachedPerM: 0.2, outPerM: 20.0 });
+  assert.deepEqual(getModelPricingUsdPerM('Gemini 4 Neon (XHigh)'), { inPerM: 3.0, cachedPerM: 0.15, outPerM: 15.0 });
+  assert.deepEqual(getModelPricingUsdPerM('Gemini Hydrogen'), { inPerM: 1.5, cachedPerM: 0.075, outPerM: 7.5 });
+  assert.deepEqual(getModelPricingUsdPerM('Gemini 2.5 Flash'), { inPerM: 0.3, cachedPerM: 0.03, outPerM: 2.5 });
+  assert.deepEqual(getModelPricingUsdPerM('gpt-4o-mini'), { inPerM: 0.3, cachedPerM: 0.03, outPerM: 2.5 });
+  assert.deepEqual(getModelPricingUsdPerM('o3'), { inPerM: 2.5, cachedPerM: 0.25, outPerM: 10.0 });
+  assert.equal(detectQuotaPoolKey('Gemini Helium (High)'), 'gemini');
+  assert.equal(detectModelProvider('Helium (High)'), 'Google');
+
+  const { DatabaseSync } = await import('node:sqlite');
+  const root = mkdtempSync(join(tmpdir(), 'agy-issue30-fork-'));
+  const encodeVarint = n => {
+    const out = [];
+    let v = BigInt(n);
+    while (v >= 0x80n) { out.push(Number((v & 0x7fn) | 0x80n)); v >>= 7n; }
+    out.push(Number(v));
+    return Buffer.from(out);
+  };
+  const pbVarint = (fn, val) => Buffer.concat([encodeVarint((fn << 3) | 0), encodeVarint(val)]);
+  const pbBytes = (fn, buf) => {
+    const b = Buffer.isBuffer(buf) ? buf : Buffer.from(String(buf), 'utf8');
+    return Buffer.concat([encodeVarint((fn << 3) | 2), encodeVarint(b.length), b]);
+  };
+  const pbTimestamp = ms => pbVarint(1, Math.floor(ms / 1000));
+  const makeGenRow = ({ idx, uncachedIn, cachedIn, out, model = 'Gemini Helium (High)' }) => {
+    const usage = Buffer.concat([pbVarint(2, uncachedIn), pbVarint(3, out), pbVarint(5, cachedIn), pbVarint(10, out)]);
+    const m1 = Buffer.concat([pbBytes(4, usage), pbBytes(21, model)]);
+    return Buffer.concat([pbBytes(1, m1), pbVarint(2, idx)]);
+  };
+  const writeDb = (dbPath, rows) => {
+    const db = new DatabaseSync(dbPath);
+    db.exec(`
+      CREATE TABLE steps (idx integer PRIMARY KEY, step_type integer NOT NULL DEFAULT 0, status integer NOT NULL DEFAULT 0, metadata blob, step_payload blob);
+      CREATE TABLE gen_metadata (idx integer PRIMARY KEY, data blob);
+    `);
+    for (const r of rows) {
+      db.prepare('INSERT INTO steps (idx, step_type, status, metadata) VALUES (?, 15, 3, ?)').run(r.idx, pbBytes(1, pbTimestamp(r.atMs)));
+      db.prepare('INSERT INTO gen_metadata (idx, data) VALUES (?, ?)').run(r.idx, makeGenRow(r));
+    }
+    db.close();
+  };
+
+  try {
+    const convDir = join(root, 'conversations');
+    mkdirSync(convDir, { recursive: true });
+    const now = Date.now();
+    const sharedRow = { idx: 1, atMs: now - 120_000, uncachedIn: 100_000, cachedIn: 0, out: 10_000 };
+    const newRow = { idx: 2, atMs: now - 60_000, uncachedIn: 50_000, cachedIn: 0, out: 5_000 };
+
+    writeDb(join(convDir, 'parent.db'), [sharedRow]);
+    await new Promise(r => setTimeout(r, 30));
+    writeDb(join(convDir, 'forked.db'), [sharedRow, newRow]);
+
+    const engine = createTelemetryEngine({ conversationDirs: [convDir], ledgerPath: null });
+    const dash = engine.getUsageDashboard();
+    assert.equal(dash.totals.all.requests, 2);
+    assert.equal(dash.recentRequests.length, 2);
+    // parent: 0.1*1.5 + 0.01*7.5 = 0.225; forked new: 0.05*1.5 + 0.005*7.5 = 0.1125; total = 0.3375
+    assert.equal(dash.totals.all.costUsd, 0.3375);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Issue #29: empty conversationId returns zero metrics and null attribution without falling back to latest DB', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const root = mkdtempSync(join(tmpdir(), 'agy-issue29-newchat-'));
+  const encodeVarint = n => {
+    const out = [];
+    let v = BigInt(n);
+    while (v >= 0x80n) { out.push(Number((v & 0x7fn) | 0x80n)); v >>= 7n; }
+    out.push(Number(v));
+    return Buffer.from(out);
+  };
+  const pbVarint = (fn, val) => Buffer.concat([encodeVarint((fn << 3) | 0), encodeVarint(val)]);
+  const pbBytes = (fn, buf) => {
+    const b = Buffer.isBuffer(buf) ? buf : Buffer.from(String(buf), 'utf8');
+    return Buffer.concat([encodeVarint((fn << 3) | 2), encodeVarint(b.length), b]);
+  };
+  const makeDb = (p, uncachedIn) => {
+    const db = new DatabaseSync(p);
+    db.exec(`
+      CREATE TABLE steps (idx integer PRIMARY KEY, step_type integer NOT NULL DEFAULT 0, status integer NOT NULL DEFAULT 0, metadata blob, step_payload blob);
+      CREATE TABLE gen_metadata (idx integer PRIMARY KEY, data blob);
+    `);
+    const usage = Buffer.concat([pbVarint(2, uncachedIn), pbVarint(3, 1000), pbVarint(5, 0), pbVarint(10, 1000)]);
+    const m9 = pbBytes(10, pbVarint(4, 200_000));
+    db.prepare('INSERT INTO steps (idx, step_type, status, metadata) VALUES (1, 15, 3, ?)').run(pbBytes(1, pbVarint(1, Math.floor(Date.now() / 1000))));
+    db.prepare('INSERT INTO gen_metadata (idx, data) VALUES (1, ?)').run(pbBytes(1, Buffer.concat([pbBytes(4, usage), pbBytes(9, m9), pbBytes(21, 'Gemini Helium (High)')])));
+    db.close();
+  };
+
+  try {
+    const convDir = join(root, 'conversations');
+    mkdirSync(convDir, { recursive: true });
+    makeDb(join(convDir, 'conv-old-1.db'), 50_000);
+    makeDb(join(convDir, 'conv-old-2.db'), 90_000);
+
+    const engine = createTelemetryEngine({ conversationDirs: [convDir], ledgerPath: null });
+    const emptyMetrics = engine.getConversationMetrics('');
+    assert.equal(emptyMetrics.conversationId, '');
+    assert.equal(emptyMetrics.usedContext, 0);
+    assert.equal(emptyMetrics.requestCount, 0);
+    assert.equal(emptyMetrics.sessionTokens, 0);
+    assert.equal(emptyMetrics.speedTokPerSec, null);
+    assert.equal(engine.getConversationAttribution('', { allowLatest: true }), null);
+    assert.equal(engine.getConversationMetrics('conv-old-2').conversationId, 'conv-old-2');
+    assert.ok(engine.getConversationMetrics('conv-old-2').usedContext > 0);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Issue #28: baseline sinceMs filtering, quota force-refresh bypassing cache, error/401 handling, and ledger reset', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const root = mkdtempSync(join(tmpdir(), 'agy-issue28-account-'));
+  const encodeVarint = n => {
+    const out = [];
+    let v = BigInt(n);
+    while (v >= 0x80n) { out.push(Number((v & 0x7fn) | 0x80n)); v >>= 7n; }
+    out.push(Number(v));
+    return Buffer.from(out);
+  };
+  const pbVarint = (fn, val) => Buffer.concat([encodeVarint((fn << 3) | 0), encodeVarint(val)]);
+  const pbBytes = (fn, buf) => {
+    const b = Buffer.isBuffer(buf) ? buf : Buffer.from(String(buf), 'utf8');
+    return Buffer.concat([encodeVarint((fn << 3) | 2), encodeVarint(b.length), b]);
+  };
+  const prevAddr = process.env.ANTIGRAVITY_LS_ADDRESS;
+  const prevCsrf = process.env.ANTIGRAVITY_CSRF_TOKEN;
+  let mockSrv;
+
+  try {
+    const convDir = join(root, 'conversations');
+    const ledgerPath = join(root, 'quota-ledger.json');
+    mkdirSync(convDir, { recursive: true });
+    const now = Date.now();
+    const db = new DatabaseSync(join(convDir, 'conv-multi.db'));
+    db.exec(`
+      CREATE TABLE steps (idx integer PRIMARY KEY, step_type integer NOT NULL DEFAULT 0, status integer NOT NULL DEFAULT 0, metadata blob, step_payload blob);
+      CREATE TABLE gen_metadata (idx integer PRIMARY KEY, data blob);
+    `);
+    const ins = (idx, atMs, uncachedIn) => {
+      const usage = Buffer.concat([pbVarint(2, uncachedIn), pbVarint(3, 1000), pbVarint(5, 0), pbVarint(10, 1000)]);
+      db.prepare('INSERT INTO steps (idx, step_type, status, metadata) VALUES (?, 15, 3, ?)').run(idx, pbBytes(1, pbVarint(1, Math.floor(atMs / 1000))));
+      db.prepare('INSERT INTO gen_metadata (idx, data) VALUES (?, ?)').run(idx, Buffer.concat([pbBytes(1, Buffer.concat([pbBytes(4, usage), pbBytes(21, 'Gemini Helium (High)')])), pbVarint(2, idx)]));
+    };
+    ins(1, now - 600_000, 100_000);
+    ins(2, now - 10_000, 40_000);
+    db.close();
+
+    const engine = createTelemetryEngine({ conversationDirs: [convDir], ledgerPath });
+    const fullDash = engine.getUsageDashboard();
+    assert.equal(fullDash.totals.all.requests, 2);
+    const filteredDash = engine.getUsageDashboard({ sinceMs: now - 60_000 });
+    assert.equal(filteredDash.totals.all.requests, 1);
+    assert.equal(filteredDash.sinceMs, now - 60_000);
+
+    let mode = 'a';
+    mockSrv = http.createServer((req, res) => {
+      if (mode === '500') {
+        res.statusCode = 500;
+        res.end('fail');
+        return;
+      }
+      if (mode === '401') {
+        res.statusCode = 401;
+        res.end('unauthorized');
+        return;
+      }
+      res.setHeader('Content-Type', 'application/json');
+      const rem = mode === 'a' ? 0.8 : 0.4;
+      res.end(JSON.stringify({
+        response: {
+          groups: [{
+            displayName: 'Gemini Models',
+            buckets: [{ bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: rem, resetTime: new Date(now + 86400_000).toISOString() }],
+          }],
+        },
+      }));
+    });
+    await new Promise(resolve => mockSrv.listen(0, '127.0.0.1', resolve));
+    process.env.ANTIGRAVITY_LS_ADDRESS = `127.0.0.1:${mockSrv.address().port}`;
+    process.env.ANTIGRAVITY_CSRF_TOKEN = 'test-csrf';
+
+    const g1 = await engine.fetchQuota(false);
+    assert.equal(g1[0].remainingFraction, 0.8);
+    assert.equal(engine.getQuotaStatus().ok, true);
+
+    mode = 'b';
+    const gCached = await engine.fetchQuota(false);
+    assert.equal(gCached[0].remainingFraction, 0.8);
+    const gForced = await engine.fetchQuota(true);
+    assert.equal(gForced[0].remainingFraction, 0.4);
+
+    mode = '500';
+    const gErr = await engine.fetchQuota(true);
+    assert.equal(gErr[0].remainingFraction, 0.4);
+    assert.equal(engine.getQuotaStatus().ok, false);
+    assert.equal(engine.getQuotaStatus().stale, true);
+
+    mode = '401';
+    const g401 = await engine.fetchQuota(true);
+    assert.equal(g401.length, 0);
+    assert.equal(engine.getQuotaStatus().ok, false);
+    assert.equal(engine.getQuotaStatus().stale, false);
+
+    assert.equal(engine.resetQuotaLedger(), true);
+    const rawLedger = JSON.parse(readFileSync(ledgerPath, 'utf8'));
+    assert.deepEqual(rawLedger.pools, {});
+    assert.equal(translatePluginUiText('⏱ 设基准', 'en'), '⏱ Set Baseline');
+    assert.equal(translatePluginUiText('⏱ 自 12-23 19:45 ✕', 'en'), '⏱ Since 12-23 19:45 ✕');
+  } finally {
+    if (prevAddr === undefined) delete process.env.ANTIGRAVITY_LS_ADDRESS;
+    else process.env.ANTIGRAVITY_LS_ADDRESS = prevAddr;
+    if (prevCsrf === undefined) delete process.env.ANTIGRAVITY_CSRF_TOKEN;
+    else process.env.ANTIGRAVITY_CSRF_TOKEN = prevCsrf;
+    if (mockSrv) await new Promise(resolve => mockSrv.close(resolve));
     rmSync(root, { recursive: true, force: true });
   }
 });

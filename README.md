@@ -8,7 +8,7 @@
   </p>
   <p>
     <img src="https://img.shields.io/badge/Antigravity-2.0%2B-6366f1?style=flat-square" alt="Antigravity 2.0+" />
-    <img src="https://img.shields.io/badge/Version-2.3.3-10b981?style=flat-square" alt="Version 2.3.3" />
+    <img src="https://img.shields.io/badge/Version-2.3.4-10b981?style=flat-square" alt="Version 2.3.4" />
     <img src="https://img.shields.io/badge/Platform-Win%20%7C%20macOS%20%7C%20Linux-0ea5e9?style=flat-square" alt="Windows | macOS | Linux" />
     <img src="https://img.shields.io/badge/Dependencies-Zero-38bdf8?style=flat-square" alt="Zero Dependencies" />
     <img src="https://img.shields.io/badge/License-MIT-f59e0b?style=flat-square" alt="MIT License" />
@@ -17,7 +17,27 @@
 
 ---
 
-**AGY Beautify v2.3.3** 是一款专为 **Google Antigravity 2.0** 打造的纯原生、零侵入模块化美化与效率套件：支持 **Windows / macOS / Linux** 全平台，零第三方依赖，不修改客户端 `app.asar` 与任何程序文件，**零封号风险**；全部 **14 项功能**均可按需自由勾选 DIY，关闭即零残留，卸载一键还原。
+**AGY Beautify v2.3.4** 是一款专为 **Google Antigravity 2.0** 打造的纯原生、零侵入模块化美化与效率套件：支持 **Windows / macOS / Linux** 全平台，零第三方依赖，不修改客户端 `app.asar` 与任何程序文件，**零封号风险**；全部 **14 项功能**均可按需自由勾选 DIY，关闭即零残留，卸载一键还原。
+
+## v2.3.4 更新说明（外部子代理对话侧栏 / 思维链翻译 #26 / 周额度归因 #27 / 定价与 Fork 去重 #30 / 新建对话重置 #29 / 账号基准线 #28）
+
+- **💬 微信式外部子代理对话侧栏 & Smart Matrix v2 智能路由（PR #25）**：
+  - 将原「DSH 子代理」升级为统一「外部子代理对话」侧栏，支持气泡式交互展示 Codex CLI / DeepSeek Harness / OpenAI API 归属、模型、思考强度与执行过程折叠追踪；
+  - 合入 `smart-matrix` 路由策略（`ext_subagent_router.mjs`），按轮次轻量分流并保留本地思考强度与统一文案。
+- **🌐 思维链双模式实时翻译（PR #26）**：
+  - 新增 `thought_translator.mjs`，支持「实时思维链卡片」与「原生折叠思考块」双模式翻译（机器翻译 / AI 翻译、译文/双语/原文切换、流式策略与多语言目标）。
+- **📊 每周额度按会话与按天归因账本（PR #27）**：
+  - 新增本地持久化快照账本（`quota-ledger.json`，含 Windows 原子写入兜底），跟踪每周额度池下降并按 `costUsd` 权重归因至当天与具体会话；「用量速览」、14 天趋势、热力图与「全部会话」同步展示实测/估算周额度百分比及按周额度排序。
+- **💰 修复 Gemini Helium 定价误匹配与 Fork 会话重复统计（Fixes #30）**：
+  - 修复 `getModelPricingUsdPerM()` 中 `mini` 误匹配 `gemini` 导致 Helium 费用低估的经典 Bug，补全 `helium` 识别与最新 Gemini 4 官方费率（Carbon `$4/$0.2/$20`、Neon `$3/$0.15/$15`、Helium/Hydrogen `$1.5/$0.075/$7.5`），并对 `flash|lite|mini` 与 `o[34]` 使用 `\b` 单词边界；
+  - `getUsageDashboard()` 与周额度归因按创建时间升序扫描并使用跨会话请求签名去重，避免 Antigravity Fork 会话重复统计。
+- **🧹 修复新建对话残留上一对话上下文/速率/任务监控（Fixes #29）**：
+  - `getConversationMetrics('')` 与 `getConversationAttribution('')` 在空会话 ID 下不再回退到最新旧 DB；`server.mjs` 两处 `buildConvMonitor` 统一改为 `allowLatest: false`。
+- **🔄 切换账号配额强刷与统计基准线（Fixes #28）**：
+  - 监控台手动 `↻ 刷新` 与 `/api/ext-subagent/compare` 刷新现在强制调用 `fetchQuota(true)` 绕过 30 秒缓存；接口异常时展示「配额刷新失败（缓存）」提示，401/403 时清空过期缓存；
+  - 监控台顶栏新增 **⏱ 设基准** 按钮（`monitorSinceMs`），切换账号后可一键从当前时刻重新统计增量 Token/费用并重置周额度账本，随时点击恢复全部历史。
+- **🍎 跨平台稳定性与外观打磨（#22 / #23 / #20 / #16）**：
+  - 修复 macOS 重启环境变量污染与 BSD `pgrep/pkill` 进程树排除问题（#22）；合入 Linux 启动器与桌面覆写修复（#23）、解压版 `resources/app` DSH 目录支持（#20）与液态玻璃阅读卡片优化（#16）。
 
 ## v2.3.3 修复与精简升级（ASAR 防锁 #19 / 官方英文 UI #18 / 分层精简 & 窄分栏 #15 / 免 TUN 兜底 / Codex 6.3）
 

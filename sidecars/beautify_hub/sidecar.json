@@ -4,7 +4,7 @@
     "server.mjs"
   ],
   "display_name": "AGY Beautify",
-  "description": "v2.3.3 模块化全能套件：修复 Windows Electron ASAR 句柄常驻锁死（#19）、新增插件官方中/英界面切换（#18）、L1/L2/L3 分层精简与窄分栏浮窗防截断（#15）、修复自定义模型 ID 正则切分（#14）、Antigravity 2.39+/2.40.0 原生系统代理下免 TUN 默认兜底与仅修复默认快捷方式、Codex Desktop App 自动接入 GPT-6.3 Astra 与精准降噪冲突检测。",
+  "description": "v2.3.4 模块化全能套件：微信式外部子代理对话侧栏与 Smart Matrix v2 智能路由（#25）、思维链双模式实时翻译（#26）、每周额度按会话与按天归因账本（#27）、修复 Gemini Helium/4 定价与 fork 会话去重（#30）、新建对话残留重置（#29）、切换账号配额强刷与统计基准线（#28）、macOS 重启修复（#22）、Linux 启动器与解压版 DSH 支持（#23/#20）及液态玻璃阅读卡片优化（#16）。",
   "has_web_ui": true,
   "restart_policy": "always",
   "ui_config": {

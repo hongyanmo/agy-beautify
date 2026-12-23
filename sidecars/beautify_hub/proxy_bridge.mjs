@@ -2,7 +2,7 @@ import { execFile, spawn, spawnSync } from 'node:child_process';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { connect as netConnect } from 'node:net';
 import { homedir, networkInterfaces } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, isAbsolute, join } from 'node:path';
 import { connect as tlsConnect } from 'node:tls';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -837,6 +837,38 @@ exec "$@"
 `);
 }
 
+export function buildCleanRestartEnv(env = process.env) {
+  const next = { ...env };
+  delete next.ELECTRON_RUN_AS_NODE;
+  delete next.NODE_OPTIONS;
+  delete next.NODE_PATH;
+  delete next.ELECTRON_NO_ATTACH_CONSOLE;
+  return next;
+}
+
+export function resolveMacAppBundleFromExe(exePath = '') {
+  const m = /^(.*\.app)(?:\/|$)/i.exec(String(exePath || '').trim());
+  return m ? m[1] : '';
+}
+
+export function buildMacStopAntigravityScript() {
+  return toLf(`osascript -e 'tell application "Antigravity" to quit' >/dev/null 2>&1 || true
+sleep 0.4
+pgrep -a -x "Antigravity" >/dev/null 2>&1 && pkill -a -TERM -x "Antigravity" >/dev/null 2>&1 || true
+for i in $(seq 1 16); do
+  sleep 0.35
+  pgrep -a -x "Antigravity" >/dev/null 2>&1 || break
+done
+if pgrep -a -x "Antigravity" >/dev/null 2>&1; then
+  pkill -a -KILL -x "Antigravity" >/dev/null 2>&1 || true
+  for i in $(seq 1 10); do
+    sleep 0.25
+    pgrep -a -x "Antigravity" >/dev/null 2>&1 || break
+  done
+fi
+pkill -a -TERM -f "language_server.*antigravity|antigravity.*language_server" >/dev/null 2>&1 || true`);
+}
+
 export function buildPosixLauncherSh() {
   return toLf(`#!/usr/bin/env bash
 # AGY Beautify No-TUN Proxy Launcher (macOS / Linux — pure POSIX shell, zero PATH dependency, zero app.asar modification)
@@ -983,6 +1015,7 @@ if [ -n "$LIVE_PROXY" ]; then
   fi
 fi
 
+unset ELECTRON_RUN_AS_NODE NODE_OPTIONS NODE_PATH ELECTRON_NO_ATTACH_CONSOLE
 nohup "$CFG_EXE" "\${LAUNCH_ARGS[@]}" </dev/null >/dev/null 2>&1 &
 `);
 }
@@ -1804,7 +1837,7 @@ export function repairLinuxCdpDesktopEntry({
 
   if (userSource) {
     const userExec = extractDesktopExecBinary(userSource);
-    if (userExec.startsWith('/') && !existsImpl(userExec) && sysSource) {
+    if ((isAbsolute(userExec) || userExec.startsWith('/')) && !existsImpl(userExec) && sysSource) {
       sourceContent = sysSource;
     } else if (sysSource) {
       const sysExec = extractDesktopExecBinary(sysSource);
@@ -2414,20 +2447,15 @@ export function createProxyBridge({ configDir = join(homedir(), '.gemini', 'conf
       const escapedSh = shPath.replace(/'/g, "'\\''");
       const bashBin = resolvePosixBash();
       const script = toLf(`#!/usr/bin/env bash
+unset ELECTRON_RUN_AS_NODE NODE_OPTIONS NODE_PATH ELECTRON_NO_ATTACH_CONSOLE
 sleep 1.2
-osascript -e 'tell application "Antigravity" to quit' >/dev/null 2>&1 || true
-for i in $(seq 1 16); do
-  sleep 0.35
-  pgrep -x "Antigravity" >/dev/null 2>&1 || break
-done
-pkill -x "Antigravity" >/dev/null 2>&1 || true
-pkill -f "language_server.*antigravity|antigravity.*language_server" >/dev/null 2>&1 || true
+${buildMacStopAntigravityScript()}
 sleep 0.6
 '${bashBin}' '${escapedSh}' --agy-force-notun
 `);
       writeFileSync(restartSh, script, { encoding: 'utf8', mode: 0o755 });
       safeChmodExec(restartSh);
-      const child = spawn(bashBin, [restartSh], { detached: true, stdio: 'ignore' });
+      const child = spawn(bashBin, [restartSh], { detached: true, stdio: 'ignore', env: buildCleanRestartEnv() });
       child.unref();
       return {
         ok: true,
@@ -2450,6 +2478,7 @@ sleep 0.6
       const aliveCheck = procNames.map(n => `! pgrep -x "${n}" >/dev/null 2>&1`).join(' && ');
       const killCmd = procNames.map(n => `pkill -KILL -x "${n}" >/dev/null 2>&1 || true`).join('; ');
       const script = toLf(`#!/usr/bin/env bash
+unset ELECTRON_RUN_AS_NODE NODE_OPTIONS NODE_PATH ELECTRON_NO_ATTACH_CONSOLE
 sleep 1.2
 ${termCmd}
 for i in $(seq 1 16); do
@@ -2465,7 +2494,7 @@ sleep 0.6
 `);
       writeFileSync(restartSh, script, { encoding: 'utf8', mode: 0o755 });
       safeChmodExec(restartSh);
-      const child = spawn(bashBin, [restartSh], { detached: true, stdio: 'ignore' });
+      const child = spawn(bashBin, [restartSh], { detached: true, stdio: 'ignore', env: buildCleanRestartEnv() });
       child.unref();
       return {
         ok: true,
@@ -2630,17 +2659,23 @@ Start-Process -FilePath $AgyExe -ArgumentList @('--remote-debugging-port=0','--r
       const linuxAlive = procNames.map(n => `! pgrep -x "${n}" >/dev/null 2>&1`).join(' && ');
       const linuxKill = procNames.map(n => `pkill -KILL -x "${n}" >/dev/null 2>&1 || true`).join('; ');
       const stopCmd = process.platform === 'darwin'
-        ? `osascript -e 'tell application "Antigravity" to quit' >/dev/null 2>&1 || true\nfor i in $(seq 1 16); do sleep 0.35; pgrep -x "Antigravity" >/dev/null 2>&1 || break; done\npkill -x "Antigravity" >/dev/null 2>&1 || true\npkill -f "language_server.*antigravity|antigravity.*language_server" >/dev/null 2>&1 || true`
+        ? buildMacStopAntigravityScript()
         : `${linuxTerm}\nfor i in $(seq 1 16); do sleep 0.35; if ${linuxAlive}; then break; fi; done\n${linuxKill}\npkill -f "language_server.*antigravity|antigravity.*language_server" >/dev/null 2>&1 || true`;
+      const macAppBundle = process.platform === 'darwin' ? resolveMacAppBundleFromExe(antigravityExe) : '';
+      const escapedMacApp = macAppBundle.replace(/'/g, "'\\''");
+      const launchCmd = macAppBundle
+        ? `/usr/bin/open -n -a '${escapedMacApp}' --args --remote-debugging-port=0 --remote-debugging-address=127.0.0.1 >/dev/null 2>&1 || nohup '${escapedExe}' --remote-debugging-port=0 --remote-debugging-address=127.0.0.1 </dev/null >/dev/null 2>&1 &`
+        : `nohup '${escapedExe}' --remote-debugging-port=0 --remote-debugging-address=127.0.0.1 </dev/null >/dev/null 2>&1 &`;
       const script = toLf(`#!/usr/bin/env bash
+unset ELECTRON_RUN_AS_NODE NODE_OPTIONS NODE_PATH ELECTRON_NO_ATTACH_CONSOLE
 sleep 1.1
 ${stopCmd}
 sleep 0.6
-nohup '${escapedExe}' --remote-debugging-port=0 --remote-debugging-address=127.0.0.1 </dev/null >/dev/null 2>&1 &
+${launchCmd}
 `);
       writeFileSync(restartCdpSh, script, { encoding: 'utf8', mode: 0o755 });
       safeChmodExec(restartCdpSh);
-      const child = spawn(bashBin, [restartCdpSh], { detached: true, stdio: 'ignore' });
+      const child = spawn(bashBin, [restartCdpSh], { detached: true, stdio: 'ignore', env: buildCleanRestartEnv() });
       child.unref();
       return {
         ok: true,

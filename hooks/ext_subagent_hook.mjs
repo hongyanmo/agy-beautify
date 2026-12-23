@@ -36,6 +36,7 @@ export function buildEnabledSystemInstruction({
   rolePresets = [],
   permissionMode = 'read-only',
   maxConcurrent = 2,
+  reasoningEffort = '',
 } = {}) {
   const isReadOnly = permissionMode === 'read-only';
   const permNote = isReadOnly
@@ -87,14 +88,14 @@ export function buildEnabledSystemInstruction({
     '[AGY Beautify · External Subagent ON]',
     `External Subagent (${backendName}, dispatched via dsh_run) is ENABLED${conversationId ? ` (conversation_id="${conversationId}")` : ''}.`,
     `- Orchestration mode: ${modeNote}`,
-    `- Model policy: ${policyNote}`,
+    `- Model policy: ${policyNote}${reasoningEffort ? ` · Reasoning effort: ${reasoningEffort}` : ''} (optional \`reasoning_effort\` arg for Codex/API).`,
     roleSummary ? `- Roles (pass in \`role\`): ${roleSummary}` : '',
     `- Permission ceiling: ${permissionMode} — ${permNote}`,
     cwd ? `- Workspace: ${cwd}` : '',
     `- Direct Lazy MCP Calls (NO need to read schema JSON or call dsh_info first!):`,
     `  • Dispatch: call_mcp_tool(ServerName="agy-beautify_agy-dsh-subagent", ToolName="dsh_run", Arguments={"task":"<self-contained brief with exact target paths & compact output contract>", "role":"research|coder|debugger|tester", "cwd":"<workdir>", "permission_mode":"${permArg}"${convArg}}) (add "async":true when launching 2 parallel jobs!)`,
     `  • Collect async/running job: call_mcp_tool(ServerName="agy-beautify_agy-dsh-subagent", ToolName="dsh_status", Arguments={"job_id":"<job_id>", "wait_seconds":60})`,
-    `- NO DOUBLE-READING + VERIFY EVERY CLAIM RULE (TOKEN SAVINGS + PRECISION): Ask \`dsh_run\` for a compact self-verifying summary (<=3,500 chars for research/audit with exact \`file:Lstart-Lend\` + 1-2 line verbatim quotes + preceding guard check; <=2,500 chars for disk-written coding — NEVER paste full source code back!). Once \`dsh_run\` returns, NEVER full-read those same files again in the main model! Instead, BEFORE writing your final answer: (a) for research/audit/debugging, run ONE parallel turn of small \`read_file\` spot-checks covering EVERY high-severity risk/bug/claim you report (45-60 lines each, starting >=20 lines BEFORE the cited line so you verify no earlier \`if/continue/return\` or platform guard invalidates it); (b) for disk-written coding/testing, verify with a quick test run if the subagent has not already shown passing test output.`,
+    `- NO DOUBLE-READING + VERIFY EVERY CLAIM RULE (TOKEN SAVINGS + PRECISION): Ask \`dsh_run\` for a compact self-verifying summary (<=3,500 chars for research/audit with exact \`file:Lstart-Lend\` + 1-2 line verbatim quotes + preceding guard check; <=2,500 chars for disk-written coding — NEVER paste full source code back!). Once \`dsh_run\` returns, NEVER full-read those same files again in the main model! Instead, BEFORE writing your final answer: (a) for research/audit/debugging, run ONE parallel turn of small \`read_file\` spot-checks covering EVERY high-severity risk/bug/claim you report (45-60 lines each, starting >=20 lines BEFORE the cited line so you verify no earlier \`if/continue/return\` or platform guard invalidates it); (b) for disk-written coding/testing, verify with a quick test run if DSH has not already shown passing test output.`,
     `- Scope, Parallelism & Timeout Discipline: ${parallelNote} ALWAYS scope \`task\` strictly to exact target files — NEVER tell dsh to "explore sibling/UI/test files as needed". If a call ever returns \`timeout\` with a \`session_id\`, immediately recover via one short \`dsh_run(session_id="...", task="STOP calling tools; synthesize final answer directly from already-read files.")\` instead of redoing work in the main model.`,
     `- Cache & Hybrid Playbook: ${cacheNote} For up-to-date external facts, run concise \`search_web\` yourself then dispatch synthesis to \`dsh_run\`. NEVER retry tight loops on 401/429.`,
     cleanDirective ? `- User custom orchestration rule: ${cleanDirective}` : '',
@@ -104,8 +105,8 @@ export function buildEnabledSystemInstruction({
 export function buildDisabledSystemInstruction() {
   return [
     '[AGY Beautify · External Subagent OFF]',
-    'The user turned OFF External Subagent mode for this conversation.',
-    'Do NOT call `dsh_run` or any external CLI subagent tools; use only Antigravity built-in subagents (`invoke_subagent`) and native tools.',
+    'The user turned OFF External Subagent mode (Codex CLI / DeepSeek Harness / OpenAI API) for this conversation.',
+    'Do NOT call `dsh_run` or any external subagent tools; use only Antigravity built-in subagents (`invoke_subagent`) and native tools.',
   ].join('\n');
 }
 
@@ -151,7 +152,7 @@ export function processExtSubagentHook(payload, { statePath = getExtSubagentStat
       if (!effective) {
         return {
           decision: 'deny',
-          reason: '外部 Subagent 开关当前已关闭，请仅使用 Antigravity 内置子代理 (invoke_subagent) 或原生工具。',
+          reason: '外部子代理开关当前已关闭，请仅使用 Antigravity 内置子代理 (invoke_subagent) 或原生工具。',
         };
       }
       return { decision: 'allow' };
@@ -179,7 +180,7 @@ export function processExtSubagentHook(payload, { statePath = getExtSubagentStat
       ? createHash('sha1').update(state.customDirective).digest('hex').slice(0, 8)
       : '';
     const nextSig = effective
-      ? `on43:${effectiveBackend}:${defaultKey}:${state.modelRoutingPolicy}:${state.orchestrationMode || 'balanced'}:${state.autoSessionReuse !== false ? 1 : 0}:${state.permissionMode}:${state.maxConcurrent}:${dirHash}`
+      ? `on44:${effectiveBackend}:${defaultKey}:${state.reasoningEffort || ''}:${state.modelRoutingPolicy}:${state.orchestrationMode || 'balanced'}:${state.autoSessionReuse !== false ? 1 : 0}:${state.permissionMode}:${state.maxConcurrent}:${dirHash}`
       : 'off';
 
     const needsContextUpdate = Boolean(
@@ -207,6 +208,7 @@ export function processExtSubagentHook(payload, { statePath = getExtSubagentStat
         rolePresets: state.rolePresets,
         permissionMode: state.permissionMode,
         maxConcurrent: state.maxConcurrent,
+        reasoningEffort: state.reasoningEffort || '',
       });
       nextRecordedSig = nextSig;
     } else if (!effective && /^on\d*:/.test(prevSig)) {

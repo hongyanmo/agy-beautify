@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scanPluginConflicts } from './conflict_detector.mjs';
-import { buildTaskMonitorSnapshot, compareConversationBenchmarks, createExtSubagentManager, resolveBackendForProvider } from './ext_subagent.mjs';
+import { buildTaskMonitorSnapshot, compareConversationBenchmarks, createExtSubagentManager, parseMainModelLabel, resolveBackendForProvider } from './ext_subagent.mjs';
 import { createImBridgeManager } from './im_bridge.mjs';
 import { startBeautifyInjector } from './injector.mjs';
 import { ensureLoopbackNoProxy, loopbackFetch } from './loopback_fetch.mjs';
@@ -30,6 +30,7 @@ import {
   saveCustomWallpaper,
 } from './settings.mjs';
 import { createTelemetryEngine, evaluateTurnCompletion, getConversationDirs } from './telemetry.mjs';
+import { createThoughtTranslator } from './thought_translator.mjs';
 import { createSidebarHtml } from './ui_html.mjs';
 import { createSidebarScript } from './ui_script.mjs';
 import { createPluginUpdater } from './updater.mjs';
@@ -147,12 +148,41 @@ const extSubagent = createExtSubagentManager({
   configDir: getConfigDir(),
   getSettings: () => settingsStore.read(),
   getProxyUrl: resolveLiveProxyUrl,
+  getMainAgentInfo: cid => {
+    try {
+      const t = injectorRef?.getActiveTarget?.();
+      const sameTarget = Boolean(t?.activeModel && (!cid || !t.convId || t.convId === cid));
+      if (sameTarget && parseMainModelLabel(t.activeModel).displayName) {
+        return t.activeModel;
+      }
+      const metrics = cid ? telemetryEngine.getConversationMetrics(cid) : null;
+      return metrics?.modelName && parseMainModelLabel(metrics.modelName).displayName ? metrics.modelName : '';
+    } catch {
+      return '';
+    }
+  },
   onChanged: () => {
     sidecarRev++;
     void injectorRef?.tick();
   },
 });
 extSubagent.syncFromSettings(settingsStore.read());
+
+const thoughtTranslator = createThoughtTranslator({
+  configDir: getConfigDir(),
+  getProxyUrl: async () => {
+    const direct = resolveLiveProxyUrl();
+    if (direct) return direct;
+    try {
+      const st = await proxyBridge.getStatus({ force: false });
+      if (st?.effectiveProxy?.url) {
+        cachedEffectiveProxyUrl = st.effectiveProxy.url;
+        return cachedEffectiveProxyUrl;
+      }
+    } catch {}
+    return '';
+  },
+});
 
 function formatQuotaLine(quotas) {
   const list = Array.isArray(quotas) ? quotas : (Array.isArray(quotas?.groups) ? quotas.groups : []);
@@ -958,7 +988,7 @@ const imBridge = createImBridgeManager({
       const busyDetail = ctx?.activity?.activeTool?.label
         || (pendingBgCount > 0 ? `等待 ${pendingBgCount} 个后台任务` : '')
         || (runningChildCount > 0 ? `等待 ${runningChildCount} 个内置子代理` : '')
-        || (runningDshCount > 0 ? `等待 ${runningDshCount} 个 DSH 子代理` : '');
+        || (runningDshCount > 0 ? `等待 ${runningDshCount} 个外部子代理` : '');
       const stLabel = waitingApproval
         ? `⚠️ 等待审批 (${snap.approvalLabel || '请确认'})`
         : isRunning
@@ -979,7 +1009,7 @@ const imBridge = createImBridgeManager({
         ctx?.contextPct !== undefined ? `- **上下文占比**：${Math.round(ctx.contextPct)}% (${usedK}K)` : '',
         qLines ? `- **配额余量**：${qLines}` : '',
         `- **今日预估花费**：$${todayUsd.toFixed(4)}`,
-        `- **外部 DSH 子代理**：${dsh.effective ? `已开启 (${dsh.dshModelKey || '自动'}) · 运行中 ${dsh.runningCount || 0}` : '已关闭'}`,
+        `- **外部子代理**：${dsh.effective ? `已开启 (${dsh.dshModelKey || '自动'}) · 运行中 ${dsh.runningCount || 0}` : '已关闭'}`,
         '',
         '💡 `/list` 查对话 · `/use 序号` 后台静默锁定 · `/new 需求` 后台新建 · `/use auto` 恢复跟随桌面',
       ].filter(x => x !== '');
@@ -994,15 +1024,19 @@ function bumpAckRev(payload) {
   if (Number.isInteger(r) && r > ackClientRev) ackClientRev = r;
 }
 
+let cachedUsageSinceMs = 0;
+
 function readUsageCached(force = false) {
   const now = Date.now();
-  if (!force && cachedUsage && now - cachedUsageAt < 15_000) return cachedUsage;
-  cachedUsage = telemetryEngine.getUsageDashboard();
+  const sinceMs = Math.max(0, Number(settingsStore.read().monitorSinceMs) || 0);
+  if (!force && cachedUsage && cachedUsageSinceMs === sinceMs && now - cachedUsageAt < 15_000) return cachedUsage;
+  cachedUsage = telemetryEngine.getUsageDashboard({ sinceMs });
+  cachedUsageSinceMs = sinceMs;
   cachedUsageAt = now;
   return cachedUsage;
 }
 
-function buildConvMonitor(convId, { allowLatest = true, dshSnap = null } = {}) {
+function buildConvMonitor(convId, { allowLatest = false, dshSnap = null } = {}) {
   const cid = String(convId || '').trim();
   const mainAttr = telemetryEngine.getConversationAttribution(cid, { allowLatest });
   const effCid = mainAttr?.conversationId || cid;
@@ -1402,7 +1436,7 @@ function handleInvoke(payload = {}) {
       data: { ok: true, extSubagent: snap, settings: settingsStore.read() },
       message: convId
         ? (wantOn
-          ? '🤖 当前会话已开启外部子代理（主模型现在可调度 DeepSeek Harness CLI）'
+          ? '🤖 当前会话已开启外部子代理（主模型现在可调度 Codex CLI / DeepSeek CLI / API）'
           : '🔒 当前会话已关闭外部子代理（主模型仅可使用 Antigravity 内置子代理）')
         : (wantOn
           ? '🤖 新对话草稿已预设开启外部子代理（发送首条消息时自动绑定生效）'
@@ -1423,7 +1457,7 @@ function handleInvoke(payload = {}) {
     return {
       replyId,
       data: { ok: true, extSubagent: extSubagent.getSnapshot(payload.conversationId || ''), settings: nextSet },
-      message: wantOn ? '✓ 已开启全局默认外部子代理（所有新会话默认可调度 DeepSeek CLI）' : '✓ 已关闭全局默认外部子代理',
+      message: wantOn ? '✓ 已开启全局默认外部子代理（所有新会话默认可调度外部子代理）' : '✓ 已关闭全局默认外部子代理',
       isError: false,
     };
   }
@@ -1431,6 +1465,8 @@ function handleInvoke(payload = {}) {
     bumpAckRev(payload);
     const patch = {};
     if (typeof payload.permissionMode === 'string') patch.extSubagentPermissionMode = payload.permissionMode;
+    if (typeof payload.reasoningEffort === 'string') patch.extSubagentReasoningEffort = payload.reasoningEffort;
+    if (typeof payload.extSubagentReasoningEffort === 'string') patch.extSubagentReasoningEffort = payload.extSubagentReasoningEffort;
     if (typeof payload.provider === 'string') patch.extSubagentProvider = payload.provider.trim();
     if (typeof payload.model === 'string') patch.extSubagentModel = payload.model.trim();
     if (typeof payload.modelKey === 'string' && payload.modelKey.includes('::')) {
@@ -1507,6 +1543,7 @@ function handleInvoke(payload = {}) {
       provider: payload.provider || '',
       model: payload.model || '',
       modelKey: payload.modelKey || '',
+      reasoningEffort: payload.reasoningEffort || '',
       permissionMode: payload.permissionMode || '',
       roleId: payload.roleId || '',
       role: payload.role || '用户编排',
@@ -1526,7 +1563,7 @@ function handleInvoke(payload = {}) {
     return {
       replyId,
       data: { ...res, extSubagent: extSubagent.getSnapshot(payload.conversationId || '') },
-      message: res.ok ? '🛑 已中止该 DeepSeek 子代理进程' : (res.error || '中止失败'),
+      message: res.ok ? '🛑 已中止该外部子代理进程' : (res.error || '中止失败'),
       isError: !res.ok,
     };
   }
@@ -1763,15 +1800,43 @@ function handleInvoke(payload = {}) {
     });
   }
 
+  // Live Thought Chain Translation Actions (invoked from injected live card via CDP binding)
+  if (action === 'translateThought') {
+    const curSettings = settingsStore.read();
+    return thoughtTranslator.translate(payload.text || '', curSettings, {
+      force: Boolean(payload.force),
+      modeOverride: typeof payload.modeOverride === 'string' ? payload.modeOverride : '',
+    }).then(data => ({
+      replyId: payload.replyId || '',
+      data,
+      silent: true,
+    }));
+  }
+
   // Quick Studio & In-Page Settings Actions
   if (action === 'refreshTelemetry') {
     void injectorRef?.tick();
     return { ok: true, silent: true };
   }
   if (action === 'refreshDashboard') {
-    readUsageCached(true);
-    void injectorRef?.tick();
-    return { ok: true, silent: true };
+    return (async () => {
+      await telemetryEngine.fetchQuota(true);
+      readUsageCached(true);
+      void injectorRef?.tick();
+      return { ok: true, silent: true, quotaStatus: telemetryEngine.getQuotaStatus() };
+    })();
+  }
+  if (action === 'setMonitorBaseline') {
+    return (async () => {
+      const sinceMs = Math.max(0, Math.floor(Number(payload.sinceMs) || 0));
+      settingsStore.update({ monitorSinceMs: sinceMs });
+      if (payload.resetQuotaLedger) telemetryEngine.resetQuotaLedger();
+      await telemetryEngine.fetchQuota(true);
+      readUsageCached(true);
+      sidecarRev++;
+      void injectorRef?.tick();
+      return { ok: true, silent: true, sinceMs };
+    })();
   }
   if (action === 'updateSettings') {
     bumpAckRev(payload);
@@ -1872,12 +1937,14 @@ if (isMain) {
       return {
         context: telemetryEngine.getConversationMetrics(cleanCid),
         quotas: await telemetryEngine.fetchQuota(),
+        quotaStatus: telemetryEngine.getQuotaStatus(),
         dashboard: readUsageCached(false),
         update: updater.getState(),
         proxy: await proxyBridge.getStatus({ force: false }),
         conflicts: readConflictsCached(false),
         extSubagent: extSnap,
-        taskMonitor: buildConvMonitor(cleanCid, { allowLatest: true, dshSnap: extSnap }),
+        taskMonitor: buildConvMonitor(cleanCid, { allowLatest: false, dshSnap: extSnap }),
+        thoughtTranslate: thoughtTranslator.getPublicStatus(settingsStore.read()),
       };
     },
     onInvoke: handleInvoke,
@@ -1944,14 +2011,100 @@ if (isMain) {
         moduleProfiles: MODULE_PROFILES,
         context: telemetryEngine.getConversationMetrics(convId),
         quotas: await telemetryEngine.fetchQuota(),
+        quotaStatus: telemetryEngine.getQuotaStatus(),
         usage: data?.includeUsage ? readUsageCached(false) : cachedUsage,
         update: updater.getState(),
         proxy: await proxyBridge.getStatus({ force: Boolean(data?.forceProxy) }),
         conflicts: readConflictsCached(Boolean(data?.forceConflicts || diskChanged)),
         extSubagent: extSnap,
-        taskMonitor: buildConvMonitor(convId, { allowLatest: true, dshSnap: extSnap }),
+        taskMonitor: buildConvMonitor(convId, { allowLatest: false, dshSnap: extSnap }),
         imBridge: imBridge.getSnapshot(),
+        thoughtTranslate: thoughtTranslator.getPublicStatus(settingsStore.read()),
       };
+    }, 'POST');
+
+    app.api('/api/thought-translate/status', () => {
+      const s = settingsStore.read();
+      return {
+        ok: true,
+        thoughtTranslate: thoughtTranslator.getPublicStatus(s),
+        settings: s,
+      };
+    }, 'POST');
+
+    app.api('/api/thought-translate/config', data => {
+      const patch = {};
+      if (typeof data?.thoughtTranslateMode === 'string') patch.thoughtTranslateMode = data.thoughtTranslateMode;
+      if (typeof data?.thoughtTranslateScope === 'string') patch.thoughtTranslateScope = data.thoughtTranslateScope;
+      if (typeof data?.thoughtTranslateView === 'string') patch.thoughtTranslateView = data.thoughtTranslateView;
+      if (typeof data?.thoughtTranslateTargetLang === 'string') patch.thoughtTranslateTargetLang = data.thoughtTranslateTargetLang;
+      if (typeof data?.thoughtTranslateAiConnId === 'string') patch.thoughtTranslateAiConnId = data.thoughtTranslateAiConnId;
+      if (typeof data?.thoughtTranslateAiBaseUrl === 'string') patch.thoughtTranslateAiBaseUrl = data.thoughtTranslateAiBaseUrl;
+      if (typeof data?.thoughtTranslateAiModel === 'string') patch.thoughtTranslateAiModel = data.thoughtTranslateAiModel;
+      if (typeof data?.thoughtTranslateAiStyle === 'string') patch.thoughtTranslateAiStyle = data.thoughtTranslateAiStyle;
+      if (typeof data?.thoughtTranslateAiFallback === 'boolean') patch.thoughtTranslateAiFallback = data.thoughtTranslateAiFallback;
+      if (typeof data?.thoughtTranslateAiDisableThinking === 'boolean') patch.thoughtTranslateAiDisableThinking = data.thoughtTranslateAiDisableThinking;
+      if (typeof data?.thoughtTranslateStreamPolicy === 'string') patch.thoughtTranslateStreamPolicy = data.thoughtTranslateStreamPolicy;
+      if (typeof data?.thoughtTranslateKeepAfterDone === 'boolean') patch.thoughtTranslateKeepAfterDone = data.thoughtTranslateKeepAfterDone;
+      const curBefore = settingsStore.read();
+      const targetBaseUrl = typeof patch.thoughtTranslateAiBaseUrl === 'string'
+        ? patch.thoughtTranslateAiBaseUrl
+        : (typeof data?.baseUrl === 'string' ? data.baseUrl : curBefore.thoughtTranslateAiBaseUrl);
+      if (data?.clearApiKey) {
+        thoughtTranslator.saveApiKey('', targetBaseUrl);
+      } else if (typeof data?.apiKey === 'string' && data.apiKey.trim()) {
+        thoughtTranslator.saveApiKey(data.apiKey.trim(), targetBaseUrl);
+      }
+      const next = Object.keys(patch).length > 0 ? settingsStore.update(patch) : settingsStore.read();
+      sidecarRev++;
+      void injector.tick();
+      return {
+        ok: true,
+        settings: next,
+        thoughtTranslate: thoughtTranslator.getPublicStatus(next),
+      };
+    }, 'POST');
+
+    app.api('/api/thought-translate/test', async data => {
+      const cur = settingsStore.read();
+      const testSettings = {
+        ...cur,
+        ...(typeof data?.thoughtTranslateMode === 'string' ? { thoughtTranslateMode: data.thoughtTranslateMode } : {}),
+        ...(typeof data?.thoughtTranslateTargetLang === 'string' ? { thoughtTranslateTargetLang: data.thoughtTranslateTargetLang } : {}),
+        ...(typeof data?.thoughtTranslateAiConnId === 'string' ? { thoughtTranslateAiConnId: data.thoughtTranslateAiConnId } : {}),
+        ...(typeof data?.thoughtTranslateAiBaseUrl === 'string' ? { thoughtTranslateAiBaseUrl: data.thoughtTranslateAiBaseUrl } : {}),
+        ...(typeof data?.thoughtTranslateAiModel === 'string' ? { thoughtTranslateAiModel: data.thoughtTranslateAiModel } : {}),
+        ...(typeof data?.thoughtTranslateAiStyle === 'string' ? { thoughtTranslateAiStyle: data.thoughtTranslateAiStyle } : {}),
+        ...(typeof data?.thoughtTranslateAiFallback === 'boolean' ? { thoughtTranslateAiFallback: data.thoughtTranslateAiFallback } : {}),
+        ...(typeof data?.thoughtTranslateAiDisableThinking === 'boolean' ? { thoughtTranslateAiDisableThinking: data.thoughtTranslateAiDisableThinking } : {}),
+      };
+      if (typeof data?.apiKey === 'string' && data.apiKey.trim()) {
+        thoughtTranslator.saveApiKey(data.apiKey.trim(), testSettings.thoughtTranslateAiBaseUrl || '');
+      }
+      const res = await thoughtTranslator.testTranslation(testSettings, data?.sampleText || '');
+      return {
+        ...res,
+        thoughtTranslate: thoughtTranslator.getPublicStatus(testSettings),
+      };
+    }, 'POST');
+
+    app.api('/api/thought-translate/clear-cache', () => {
+      thoughtTranslator.clearCache();
+      return {
+        ok: true,
+        thoughtTranslate: thoughtTranslator.getPublicStatus(settingsStore.read()),
+      };
+    }, 'POST');
+
+    app.api('/api/thought-translate/models', async data => {
+      const cur = settingsStore.read();
+      const probeSettings = {
+        ...cur,
+        ...(typeof data?.thoughtTranslateAiConnId === 'string' ? { thoughtTranslateAiConnId: data.thoughtTranslateAiConnId } : {}),
+        ...(typeof data?.thoughtTranslateAiBaseUrl === 'string' ? { thoughtTranslateAiBaseUrl: data.thoughtTranslateAiBaseUrl } : {}),
+      };
+      const apiKeyOverride = typeof data?.apiKey === 'string' ? data.apiKey.trim() : '';
+      return await thoughtTranslator.listModels(probeSettings, { apiKeyOverride });
     }, 'POST');
 
     app.api('/api/ext-subagent/status', data => {
@@ -1977,6 +2130,8 @@ if (isMain) {
       if (typeof data?.extSubagentAuthMode === 'string') patch.extSubagentAuthMode = data.extSubagentAuthMode;
       if (typeof data?.extSubagentProvider === 'string') patch.extSubagentProvider = data.extSubagentProvider.trim();
       if (typeof data?.extSubagentModel === 'string') patch.extSubagentModel = data.extSubagentModel.trim();
+      if (typeof data?.extSubagentReasoningEffort === 'string') patch.extSubagentReasoningEffort = data.extSubagentReasoningEffort.trim();
+      if (typeof data?.reasoningEffort === 'string') patch.extSubagentReasoningEffort = data.reasoningEffort.trim();
       if (data?.resetModelForBackend && typeof data?.extSubagentBackend === 'string' && !data?.modelKey) {
         patch.extSubagentProvider = '';
         patch.extSubagentModel = '';
@@ -2277,7 +2432,8 @@ if (isMain) {
       return { ...res, imBridge: imBridge.getSnapshot() };
     }, 'POST');
 
-    app.api('/api/ext-subagent/compare', data => {
+    app.api('/api/ext-subagent/compare', async data => {
+      if (Boolean(data?.refresh)) await telemetryEngine.fetchQuota(true);
       const dash = readUsageCached(Boolean(data?.refresh));
       const dshJobCounts = extSubagent.getConvJobCounts();
       const convs = [...(dash?.conversations || [])]
