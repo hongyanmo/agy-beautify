@@ -3752,6 +3752,47 @@ function pageInstallBeautifyRuntime(
     return false;
   };
 
+  const scheduleAutoCompactIfEligible = (delayMs = 1800) => {
+    if (disposed || compactSubmitting || oneShotCompactPending) return false;
+    if (settings.contextCompactEnabled === false || !settings.autoCompactEnabled) return false;
+    if (autoCompactTimer) return false;
+    const latestCtrl = readComposerControl();
+    const activeConvId = api.readConversationId() || '';
+    const ctx = telemetry?.context;
+    const convId = activeConvId || ctx?.conversationId || 'current';
+    const guard = evaluateAutoCompactGuardFn({
+      threshold: Number(settings.autoCompactThreshold ?? 80),
+      context: ctx,
+      control: latestCtrl,
+      prevRecord: lastCompactByConv.get(convId) || null,
+      activeConversationId: activeConvId,
+      now: Date.now(),
+    });
+    if (!guard.allow) return false;
+    autoCompactTimerKind = 'auto';
+    autoCompactTimer = setTimeout(() => {
+      autoCompactTimer = null;
+      autoCompactTimerKind = '';
+      if (disposed || compactSubmitting || oneShotCompactPending) return;
+      if (settings.contextCompactEnabled === false || !settings.autoCompactEnabled) return;
+      const fireCtrl = readComposerControl();
+      const fireConvId = api.readConversationId() || '';
+      const fireCtx = telemetry?.context;
+      const fireKey = fireConvId || fireCtx?.conversationId || 'current';
+      const fireGuard = evaluateAutoCompactGuardFn({
+        threshold: Number(settings.autoCompactThreshold ?? 80),
+        context: fireCtx,
+        control: fireCtrl,
+        prevRecord: lastCompactByConv.get(fireKey) || null,
+        activeConversationId: fireConvId,
+        now: Date.now(),
+      });
+      if (!fireGuard.allow) return;
+      void triggerCompactContext({ auto: true });
+    }, Math.max(0, Number(delayMs) || 1800));
+    return true;
+  };
+
   const checkAutoCompactTick = () => {
     if (disposed) return;
     const ctrl = readComposerControl();
@@ -3761,15 +3802,22 @@ function pageInstallBeautifyRuntime(
     if (lastObservedConvId === null) {
       lastObservedConvId = curConvIdNow;
       wasAgentBusy = busyNow;
+      if (!busyNow) scheduleAutoCompactIfEligible(1800);
       return;
     }
     if (curConvIdNow !== lastObservedConvId) {
       lastObservedConvId = curConvIdNow;
       wasAgentBusy = busyNow;
+      if (autoCompactTimer) {
+        clearTimeout(autoCompactTimer);
+        autoCompactTimer = null;
+        autoCompactTimerKind = '';
+      }
       if (imDoneTimer) {
         clearTimeout(imDoneTimer);
         imDoneTimer = null;
       }
+      invokeSidecar({ action: 'refreshTelemetry' });
       return;
     }
     const justFinishedTurn = wasAgentBusy && !busyNow;
@@ -3813,7 +3861,10 @@ function pageInstallBeautifyRuntime(
     }
 
     // 2. Always refresh live context telemetry immediately when ANY turn (including subagents & /compact) finishes!
-    if (!justFinishedTurn) return;
+    if (!justFinishedTurn) {
+      scheduleAutoCompactIfEligible(1800);
+      return;
+    }
     invokeSidecar({ action: 'refreshTelemetry' });
     setTimeout(() => { if (!disposed) invokeSidecar({ action: 'refreshTelemetry' }); }, 1200);
 
@@ -12391,6 +12442,7 @@ function pageInstallBeautifyRuntime(
         if (studioPopoverHost) safeSync(updateStudioTelemetryInPlace);
         if (subagentSidebarHost) safeSync(updateSubagentSidebarDynamicBody);
         if (monitorOpen) safeSync(renderMonitorOverlay);
+        safeSync(() => scheduleAutoCompactIfEligible(1500));
       }
       if (wizardHost && !wizardScanning && (prevCfAt !== nextCfAt || prevCfSig !== nextCfSig)) {
         renderWizardModal();

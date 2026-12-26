@@ -6148,3 +6148,37 @@ test('Issue #28: baseline sinceMs filtering, quota force-refresh bypassing cache
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('Auto-compact level-triggered idle recovery: schedules on idle ticks & updateTelemetry, clears timer on conv switch', () => {
+  const injSrc = readFileSync(new URL('./injector.mjs', import.meta.url), 'utf8');
+  assert.match(injSrc, /const scheduleAutoCompactIfEligible\s*=\s*\(delayMs\s*=\s*1800\)\s*=>/);
+  assert.match(injSrc, /if \(!justFinishedTurn\)\s*\{\s*scheduleAutoCompactIfEligible\(1800\);\s*return;\s*\}/);
+  assert.match(injSrc, /if \(curConvIdNow !== lastObservedConvId\)[\s\S]{0,420}clearTimeout\(autoCompactTimer\)[\s\S]{0,220}refreshTelemetry/);
+  assert.match(injSrc, /updateTelemetry\(next\)[\s\S]{0,1200}scheduleAutoCompactIfEligible\(1500\)/);
+  const idleCtrl = { isRunning: false, hasQueuedCompact: false, queuedCount: 0, hasActiveBackgroundWork: false };
+  const t0 = Date.now();
+  // Ensure Issue #4 duplicate-compact protection stays intact
+  assert.deepEqual(
+    evaluateAutoCompactGuard({
+      threshold: 82,
+      context: { conversationId: 'conv-a', contextPct: 91, requestCount: 12, completedCompactCount: 2, hasPendingCompact: false, compacted: false },
+      control: idleCtrl,
+      prevRecord: { at: t0 - 120_000, reqCount: 10, completedCompactCount: 2 },
+      activeConversationId: 'conv-a',
+      now: t0,
+    }),
+    { allow: false, reason: 'awaiting-previous-compact-completion' },
+  );
+  // Idle above threshold with no prior uncompleted compact is allowed
+  assert.deepEqual(
+    evaluateAutoCompactGuard({
+      threshold: 82,
+      context: { conversationId: 'conv-a', contextPct: 91, requestCount: 12, completedCompactCount: 2, hasPendingCompact: false, compacted: false },
+      control: idleCtrl,
+      prevRecord: null,
+      activeConversationId: 'conv-a',
+      now: t0,
+    }),
+    { allow: true, reason: 'ok' },
+  );
+});
