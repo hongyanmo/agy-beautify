@@ -78,7 +78,7 @@
 - **🤖 外部子代理升级为「零侵入三引擎架构」（DSH / Codex CLI / OpenAI 兼容 API）**：
   - **⚡ DeepSeek Harness CLI (`dsh`)**：修复 GitHub Issue #12——自动读取新版 DeepSeek Harness 官方原生模型（`deepseek-flash` / `deepseek-v4-pro`，兼容自动扫描 `app.asar`）、支持自由输入自定义 `provider::model`；
   - **🧬 官方 OpenAI Codex CLI (`codex exec --json`)**：全新接入用户本机官方 Codex CLI，不碰也不转发任何 OpenAI Token；支持无引号跨平台安全参数（`-a never` / `--sandbox` / `exec resume`）、Windows 自动直调 npm `codex.js` 避免 `cmd.exe` 引号污染，并自动透传免 TUN 代理；
-  - **🔌 通用 OpenAI 兼容 API（纯 Node 零依赖内置沙箱工具循环）**：支持 `/chat/completions` 与 `/responses` 双协议 SSE 流式调用、自动拉取 `/models` 目录、6 大快捷预设（DeepSeek / OpenAI / OpenRouter / 硅基流动 / 本地 Ollama / LM Studio，本地端点自动识别免费免 Key）、API Key 独立 `0600` 加密隔离存储与日志脱敏、工作区越界防护及 429 防风控自动熔断；
+  - **🔌 通用 OpenAI 兼容 API（纯 Node 零依赖内置沙箱工具循环）**：支持 `/chat/completions` 与 `/responses` 双协议 SSE 流式调用、自动拉取 `/models` 目录、7 大快捷预设（DeepSeek / OpenAI / OpenRouter / TrustedRouter / 硅基流动 / 本地 Ollama / LM Studio，本地端点自动识别免费免 Key）、API Key 独立 `0600` 加密隔离存储与日志脱敏、工作区越界防护及 429 防风控自动熔断；
   - **🔒 会话开关严格隔离（Fixes #12）**：引入跨进程文件锁 `withStateFileLock`、按真实 `conversationId` 强绑定与新对话草稿预设 `pendingDraftOverride` 原子认领，彻底解决多会话切换时 Hook 与 Sidecar 并发覆写导致的开关错位。
 - **📱 飞书 / 企微远程控制体验升级**：
   - **前台对话可见投递（`--as-user`）**：飞书 / 企微远程发出的消息优先通过官方 `agentapi send-message --as-user` 投递，直接以正常用户消息气泡呈现在 Antigravity 对话记录中（失败自动回退）；

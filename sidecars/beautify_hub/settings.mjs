@@ -1009,6 +1009,9 @@ function oneOf(val, allowed, fallback) {
   return allowed.includes(val) ? val : fallback;
 }
 
+// Aggregator catalogs run to several hundred models; the cap only guards the settings file size
+export const MAX_API_CONNECTION_MODELS = 1000;
+
 export function sanitizeSettings(raw) {
   const obj = raw && typeof raw === 'object' ? raw : {};
   const bool = (k, def) => (typeof obj[k] === 'boolean' ? obj[k] : def);
@@ -1119,7 +1122,7 @@ export function sanitizeSettings(raw) {
           wireApi: oneOf(c.wireApi, ['auto', 'chat', 'responses'], 'auto'),
           reasoningEffort: oneOf(c.reasoningEffort, ['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'], ''),
           models: Array.isArray(c.models)
-            ? c.models.slice(0, 120).map(m => (typeof m === 'string'
+            ? c.models.slice(0, MAX_API_CONNECTION_MODELS).map(m => (typeof m === 'string'
               ? { id: m.trim().slice(0, 96), name: m.trim().slice(0, 96) }
               : {
                 id: String(m?.id || '').trim().slice(0, 96),
