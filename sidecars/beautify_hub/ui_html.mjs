@@ -959,6 +959,7 @@ export function createSidebarHtml() {
               <button type="button" class="btn" style="padding:3px 7px;font-size:10.5px;" data-trpreset="siliconflow">硅基流动</button>
               <button type="button" class="btn" style="padding:3px 7px;font-size:10.5px;" data-trpreset="openai">OpenAI</button>
               <button type="button" class="btn" style="padding:3px 7px;font-size:10.5px;" data-trpreset="openrouter">OpenRouter</button>
+              <button type="button" class="btn" style="padding:3px 7px;font-size:10.5px;" data-trpreset="trustedrouter">TrustedRouter</button>
               <button type="button" class="btn" style="padding:3px 7px;font-size:10.5px;" data-trpreset="ollama">本地 Ollama</button>
             </div>
             <div id="thoughtTrConnWrap" style="display:none;align-items:center;justify-content:space-between;gap:8px;">
@@ -1180,6 +1181,7 @@ export function createSidebarHtml() {
               <button type="button" class="f-pill" data-apipreset="deepseek">DeepSeek</button>
               <button type="button" class="f-pill" data-apipreset="openai">OpenAI</button>
               <button type="button" class="f-pill" data-apipreset="openrouter">OpenRouter</button>
+              <button type="button" class="f-pill" data-apipreset="trustedrouter">TrustedRouter</button>
               <button type="button" class="f-pill" data-apipreset="siliconflow">硅基流动</button>
               <button type="button" class="f-pill" data-apipreset="ollama">本地 Ollama</button>
               <button type="button" class="f-pill" data-apipreset="lmstudio">LM Studio</button>

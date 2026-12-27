@@ -22,8 +22,12 @@ import { dirname, join } from 'node:path';
 import { gunzipSync, inflateSync } from 'node:zlib';
 import {
   getApiConnectionKey,
+  MODEL_LIST_MAX_BYTES,
   normalizeOpenAiBaseUrl,
+  providerAppHeaders,
   providerHttpRequest,
+  returnsText,
+  TRUSTEDROUTER_BASE_URL,
 } from './ext_providers.mjs';
 import { getConfigDir } from './settings.mjs';
 
@@ -323,7 +327,7 @@ async function defaultHttpFetchText(urlStr, opts = {}) {
     });
   }
   const { status, headers, response } = await providerHttpRequest(urlStr, opts);
-  const buf = await readStreamBuffer(response);
+  const buf = await readStreamBuffer(response, opts.maxBytes);
   return {
     status,
     headers: headers || {},
@@ -444,6 +448,8 @@ export function resolveStoredApiKey(configDir = '', baseUrl = '') {
   if (nk && sec.byBaseUrl[nk]) return sec.byBaseUrl[nk];
   // Only fall back to legacy global key when no explicit per-URL map exists or no baseUrl was specified
   if (!nk) return sec.apiKey;
+  // The legacy key belongs to whichever provider was configured before; TrustedRouter only gets its own
+  if (nk === normalizeBaseUrlKey(TRUSTEDROUTER_BASE_URL)) return '';
   if (Object.keys(sec.byBaseUrl).length === 0) return sec.apiKey;
   return '';
 }
@@ -904,13 +910,14 @@ export function createThoughtTranslator({
       'Content-Type': 'application/json',
       Accept: 'application/json',
       'Accept-Encoding': 'identity',
+      ...providerAppHeaders(baseUrl),
     };
     if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
 
     const capKey = `${baseUrl}::${model}`;
     const shouldSendEffort = Boolean(disableThinking)
       && !noReasoningEffortModels.has(capKey)
-      && /(generativelanguage\.googleapis\.com|api\.openai\.com|openrouter\.ai)/i.test(baseUrl);
+      && /(generativelanguage\.googleapis\.com|api\.openai\.com|openrouter\.ai|api\.trustedrouter\.com)/i.test(baseUrl);
 
     const doRequest = async sendEffort => {
       const bodyObj = {
@@ -1183,6 +1190,7 @@ export function createThoughtTranslator({
     const headers = {
       Accept: 'application/json',
       'Accept-Encoding': 'identity',
+      ...providerAppHeaders(ep.baseUrl),
     };
     if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
 
@@ -1191,6 +1199,7 @@ export function createThoughtTranslator({
         method: 'GET',
         headers,
         timeoutMs: 18_000,
+        maxBytes: MODEL_LIST_MAX_BYTES,
         proxyUrl,
       });
       if (res.status < 200 || res.status >= 300) {
@@ -1228,7 +1237,7 @@ export function createThoughtTranslator({
       for (const item of rawList) {
         let id = String(item?.id || item?.slug || item?.name || '').trim();
         if (isGeminiHost && id.startsWith('models/')) id = id.slice(7);
-        if (!id || id.length > 96 || !/^[a-zA-Z0-9._:/-]+$/.test(id) || seen.has(id)) continue;
+        if (!id || id.length > 96 || !/^[a-zA-Z0-9._:/-]+$/.test(id) || seen.has(id) || !returnsText(item)) continue;
         seen.add(id);
         const label = typeof item?.displayName === 'string' && item.displayName.trim()
           ? item.displayName.trim().slice(0, 80)

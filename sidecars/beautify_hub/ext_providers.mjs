@@ -25,7 +25,7 @@ import { homedir } from 'node:os';
 import path, { delimiter, dirname, join, relative, resolve } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import tls from 'node:tls';
-import { getConfigDir } from './settings.mjs';
+import { getConfigDir, MAX_API_CONNECTION_MODELS } from './settings.mjs';
 
 export const CODEX_DEFAULT_MODELS = [
   { id: 'default', name: 'Codex CLI 默认模型（跟随 ~/.codex 配置）', isDefault: true },
@@ -36,14 +36,31 @@ export const CODEX_DEFAULT_MODELS = [
   { id: 'gpt-5.3-codex', name: 'GPT-5.3 Codex' },
 ];
 
+export const TRUSTEDROUTER_BASE_URL = 'https://api.trustedrouter.com/v1';
+
 export const OPENAI_API_PRESETS = [
   { id: 'deepseek', name: 'DeepSeek 官方 API', baseUrl: 'https://api.deepseek.com/v1', wireApi: 'chat', sampleModel: 'deepseek-chat' },
   { id: 'openai', name: 'OpenAI 官方 API', baseUrl: 'https://api.openai.com/v1', wireApi: 'responses', sampleModel: 'gpt-6.3-astra' },
   { id: 'openrouter', name: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1', wireApi: 'chat', sampleModel: 'openai/gpt-6.3-astra' },
+  { id: 'trustedrouter', name: 'TrustedRouter', baseUrl: TRUSTEDROUTER_BASE_URL, wireApi: 'chat', sampleModel: 'openai/gpt-6.3-astra' },
   { id: 'siliconflow', name: '硅基流动 SiliconFlow', baseUrl: 'https://api.siliconflow.cn/v1', wireApi: 'chat', sampleModel: 'deepseek-ai/DeepSeek-V3' },
   { id: 'ollama', name: '本地 Ollama (免 Key)', baseUrl: 'http://127.0.0.1:11434/v1', wireApi: 'chat', sampleModel: 'qwen2.5-coder:14b' },
   { id: 'lmstudio', name: '本地 LM Studio (免 Key)', baseUrl: 'http://127.0.0.1:1234/v1', wireApi: 'chat', sampleModel: 'local-model' },
 ];
+
+// Aggregator catalogs carry pricing & capability metadata and can exceed the default 2 MB cap
+export const MODEL_LIST_MAX_BYTES = 8 * 1024 * 1024;
+
+// Fixed app name for TrustedRouter only; no user data, never sent to other hosts
+export function providerAppHeaders(baseUrl) {
+  return baseUrl === TRUSTEDROUTER_BASE_URL ? { 'x-title': 'AGY Beautify' } : {};
+}
+
+// Aggregators also list image, audio & embedding models; entries without this metadata are kept
+export function returnsText(item) {
+  const out = item?.architecture?.output_modalities;
+  return !Array.isArray(out) || out.includes('text');
+}
 
 const REASONING_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 
@@ -127,7 +144,7 @@ export function sanitizeApiConnections(raw) {
     const models = [];
     const seenModels = new Set();
     if (Array.isArray(item.models)) {
-      for (const m of item.models.slice(0, 120)) {
+      for (const m of item.models.slice(0, MAX_API_CONNECTION_MODELS)) {
         const mId = typeof m === 'string' ? m.trim() : String(m?.id || '').trim();
         if (!mId || mId.length > 96 || !/^[a-zA-Z0-9._:/-]+$/.test(mId) || seenModels.has(mId)) continue;
         seenModels.add(mId);
@@ -505,7 +522,7 @@ async function readStreamText(stream, maxBytes = 2 * 1024 * 1024) {
 
 export async function providerJsonRequest(urlStr, opts = {}) {
   const { status, headers, response } = await providerHttpRequest(urlStr, opts);
-  const rawText = await readStreamText(response);
+  const rawText = await readStreamText(response, MODEL_LIST_MAX_BYTES);
   let json = null;
   try {
     json = rawText ? JSON.parse(rawText) : null;
@@ -519,7 +536,7 @@ export async function providerJsonRequest(urlStr, opts = {}) {
 
 export async function discoverOpenAiModels({ baseUrl, apiKey = '', proxyUrl = '', signal = undefined, requestJsonImpl = null } = {}) {
   const normalized = normalizeOpenAiBaseUrl(baseUrl);
-  const headers = { accept: 'application/json' };
+  const headers = { accept: 'application/json', ...providerAppHeaders(normalized) };
   if (apiKey) headers.authorization = `Bearer ${apiKey}`;
   const reqFn = requestJsonImpl || providerJsonRequest;
   const res = await reqFn(`${normalized}/models`, {
@@ -544,6 +561,8 @@ export async function discoverOpenAiModels({ baseUrl, apiKey = '', proxyUrl = ''
   for (const item of rawList) {
     const id = String(item?.id || item?.slug || '').trim();
     if (!id || id.length > 96 || !/^[a-zA-Z0-9._:/-]+$/.test(id) || seen.has(id)) continue;
+    // The subagent works through tool calls, and TrustedRouter lists which models accept them
+    if (!returnsText(item) || (normalized === TRUSTEDROUTER_BASE_URL && !item?.supported_parameters?.includes('tools'))) continue;
     seen.add(id);
     const ctx = Number(item?.context_window ?? item?.context_length ?? item?.max_context_length ?? 0);
     models.push({
@@ -1225,6 +1244,7 @@ async function callChatCompletionsTurn({
   const headers = {
     'content-type': 'application/json',
     accept: 'text/event-stream, application/json',
+    ...providerAppHeaders(normalizeOpenAiBaseUrl(baseUrl)),
   };
   if (apiKey) headers.authorization = `Bearer ${apiKey}`;
 
@@ -1408,6 +1428,7 @@ async function callResponsesTurn({
   const headers = {
     'content-type': 'application/json',
     accept: 'text/event-stream',
+    ...providerAppHeaders(normalizeOpenAiBaseUrl(baseUrl)),
   };
   if (apiKey) headers.authorization = `Bearer ${apiKey}`;
 

@@ -2476,6 +2476,7 @@ const THOUGHT_TR_PRESETS = {
   siliconflow: { baseUrl: 'https://api.siliconflow.cn/v1', model: 'Qwen/Qwen2.5-7B-Instruct' },
   openai: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
   openrouter: { baseUrl: 'https://openrouter.ai/api/v1', model: 'google/gemini-2.5-flash' },
+  trustedrouter: { baseUrl: 'https://api.trustedrouter.com/v1', model: 'google/gemini-3.5-flash-lite' },
   ollama: { baseUrl: 'http://127.0.0.1:11434/v1', model: 'qwen2.5:7b' },
 };
 const thoughtAiDetailsEl = document.getElementById('thoughtTrAiDetails');

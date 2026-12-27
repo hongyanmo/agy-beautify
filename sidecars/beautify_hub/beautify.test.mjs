@@ -50,11 +50,14 @@ import {
   buildCodexSpawnSpec,
   CODEX_DEFAULT_MODELS,
   detectCodexCli,
+  discoverOpenAiModels,
   executeWorkspaceTool,
   normalizeOpenAiBaseUrl,
   OPENAI_API_PRESETS,
   parseCodexJsonLine,
   resolveBackendForProvider,
+  runOpenAiAgentLoop,
+  sanitizeApiConnections,
 } from './ext_providers.mjs';
 import { processExtSubagentHook } from '../../hooks/ext_subagent_hook.mjs';
 import { handleMcpJsonRpc } from '../../mcp/dsh_mcp_server.mjs';
@@ -6145,6 +6148,100 @@ test('Issue #28: baseline sinceMs filtering, quota force-refresh bypassing cache
     if (prevCsrf === undefined) delete process.env.ANTIGRAVITY_CSRF_TOKEN;
     else process.env.ANTIGRAVITY_CSRF_TOKEN = prevCsrf;
     if (mockSrv) await new Promise(resolve => mockSrv.close(resolve));
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('TrustedRouter preset: UI pills, own key & app-name header only, full model list above 2 MB and 120 entries', async () => {
+  const TR = 'https://api.trustedrouter.com/v1';
+  assert.equal(OPENAI_API_PRESETS.find(p => p.id === 'trustedrouter')?.baseUrl, TR);
+  const html = createSidebarHtml();
+  assert.match(html, /data-apipreset="trustedrouter"/);
+  assert.match(html, /data-trpreset="trustedrouter"/);
+  assert.ok(createSidebarScript().includes(`trustedrouter: { baseUrl: '${TR}'`));
+
+  // Every text model that accepts tools is listed, and saving a connection keeps them all
+  const textModel = i => ({ id: `vendor/model-${i}`, architecture: { output_modalities: ['text'] }, supported_parameters: ['tools'] });
+  const catalog = [
+    ...Array.from({ length: 700 }, (_, i) => textModel(i)),
+    { id: 'vendor/no-tools', architecture: { output_modalities: ['text'] }, supported_parameters: [] },
+    { id: 'vendor/embedding', architecture: { output_modalities: ['embeddings'] }, supported_parameters: ['tools'] },
+  ];
+  const discover = baseUrl => discoverOpenAiModels({ baseUrl, requestJsonImpl: async () => ({ ok: true, status: 200, json: { data: catalog } }) });
+  const models = await discover(TR);
+  assert.equal(models.length, 700);
+  assert.equal((await discover('https://openrouter.ai/api/v1')).some(m => m.id === 'vendor/no-tools'), true);
+  const connection = { id: 'trustedrouter', name: 'TrustedRouter', baseUrl: TR, models };
+  assert.equal(sanitizeApiConnections([connection])[0].models.length, 700);
+  assert.equal(sanitizeSettings({ extSubagentApiConnections: [connection] }).extSubagentApiConnections[0].models.length, 700);
+
+  const { createThoughtTranslator, getThoughtTranslatorSecretsPath, resolveStoredApiKey } = await import('./thought_translator.mjs');
+  const root = mkdtempSync(join(tmpdir(), 'agy-trustedrouter-'));
+  writeFileSync(getThoughtTranslatorSecretsPath(root), JSON.stringify({ apiKey: 'sk-legacy-other-provider' }));
+  assert.equal(resolveStoredApiKey(root, 'https://api.deepseek.com/v1'), 'sk-legacy-other-provider');
+  assert.equal(resolveStoredApiKey(root, TR), '');
+  const bigList = JSON.stringify({
+    data: Array.from({ length: 1000 }, (_, i) => ({ id: `vendor/model-${i}`, description: 'x'.repeat(3000) })),
+  });
+  assert.ok(bigList.length > 2 * 1024 * 1024);
+  const mockSrv = http.createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(bigList);
+  });
+  await new Promise(r => mockSrv.listen(0, '127.0.0.1', r));
+  try {
+    const localUrl = `http://127.0.0.1:${mockSrv.address().port}/v1`;
+    assert.equal((await discoverOpenAiModels({ baseUrl: localUrl })).length, 1000);
+    const listed = await createThoughtTranslator({ configDir: root }).listModels({ thoughtTranslateAiBaseUrl: localUrl });
+    assert.equal(listed.ok, true, listed.error);
+
+    // Every request path: subagent /models, both wire protocols, translator /models and chat
+    const titlesFor = async baseUrl => {
+      const sent = [];
+      const record = (url, opts) => {
+        assert.equal(opts.headers.authorization || opts.headers.Authorization, 'Bearer sk-test-key-1234567890');
+        sent.push(`${new URL(url).pathname} ${opts.headers['x-title'] || '-'}`);
+      };
+      const apiKey = 'sk-test-key-1234567890';
+      await discoverOpenAiModels({
+        baseUrl,
+        apiKey,
+        requestJsonImpl: async (url, opts) => { record(url, opts); return { ok: true, status: 200, json: { data: [] } }; },
+      });
+      for (const wireApi of ['chat', 'responses']) {
+        await assert.rejects(runOpenAiAgentLoop({
+          wireApi,
+          baseUrl,
+          apiKey,
+          model: 'm',
+          prompt: 'hi',
+          isPing: true,
+          httpRequestImpl: async (url, opts) => { record(url, opts); throw new Error('stop here'); },
+        }), /stop here/);
+      }
+      const translator = createThoughtTranslator({
+        configDir: root,
+        httpRequestImpl: async (url, opts) => {
+          record(url, opts);
+          if (opts.body) assert.equal(JSON.parse(opts.body).reasoning_effort, 'minimal');
+          return {
+            status: 200,
+            headers: {},
+            text: JSON.stringify(url.endsWith('/models') ? { data: [] } : { choices: [{ message: { content: 'ok' } }] }),
+          };
+        },
+      });
+      translator.saveApiKey(apiKey, baseUrl);
+      const cfg = { thoughtTranslateMode: 'ai', thoughtTranslateAiBaseUrl: baseUrl, thoughtTranslateAiModel: 'm' };
+      await translator.listModels(cfg);
+      await translator.translate('Read the file before editing it.', cfg);
+      return sent;
+    };
+    const paths = p => [`${p}/models`, `${p}/chat/completions`, `${p}/responses`, `${p}/models`, `${p}/chat/completions`];
+    assert.deepEqual(await titlesFor(TR), paths('/v1').map(p => `${p} AGY Beautify`));
+    assert.deepEqual(await titlesFor('https://openrouter.ai/api/v1'), paths('/api/v1').map(p => `${p} -`));
+  } finally {
+    await new Promise(r => mockSrv.close(() => r()));
     rmSync(root, { recursive: true, force: true });
   }
 });
